@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
+.vite/
+*.local
+.DS_Store
+# カードデータはビルド時に取得する（リポジトリには置かない）
+public/data/cards*.json

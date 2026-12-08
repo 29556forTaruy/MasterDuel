@@ -1,0 +1,556 @@
+import { useSignal } from '@preact/signals'
+import { applyResult, rankLabel } from '../../domain/rank'
+import { formatClock, formatTime, seasonKey, seasonLabel } from '../../domain/season'
+import { currentSession } from '../../domain/session'
+import { type Coin, type Match, MODE_LABEL, type Result, SCORE_LABEL, SCORE_MODES, type Turn } from '../../domain/types'
+import { applyFilter } from '../../stats/filter'
+import { matchupOf } from '../../stats/matchup'
+import { scoreSeries } from '../../stats/rating'
+import { type Tally, tallyOf, winRate } from '../../stats/winrate'
+import {
+  activeDecks,
+  clearDraft,
+  deckName,
+  deckTypesByFrequency,
+  draft,
+  go,
+  MODES,
+  notify,
+  oppName,
+  pct,
+  rankRules,
+  repo,
+  searchDeckTypes,
+  setDraft,
+  tagDefs,
+} from '../app'
+import { Dialog } from '../components/Dialog'
+
+const COIN_LABEL: Record<Coin, string> = { heads: '表', tails: '裏' }
+const TURN_LABEL: Record<Turn, string> = { first: '先攻', second: '後攻' }
+const RESULT_LABEL: Record<Result, string> = { win: '勝ち', loss: '負け', draw: '引き分け' }
+const RESULT_MARK: Record<Result, string> = { win: '○', loss: '×', draw: '△' }
+
+const record = (t: Tally): string => `${t.w}勝${t.l}敗${t.d ? `${t.d}分` : ''}`
+const other = (turn: Turn): Turn => (turn === 'first' ? 'second' : 'first')
+
+function Toggle<T extends string>(props: {
+  label: string
+  value: T | null
+  options: readonly T[]
+  names: Record<T, string>
+  onPick: (value: T | null) => void
+}) {
+  return (
+    <div class="field">
+      <span class="field-label">{props.label}</span>
+      <div class="seg" role="group" aria-label={props.label}>
+        {props.options.map((option) => (
+          <button
+            type="button"
+            key={option}
+            class="seg-item"
+            aria-pressed={props.value === option}
+            onClick={() => props.onPick(props.value === option ? null : option)}
+          >
+            {props.names[option]}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function OppPicker(props: { value: string | null | undefined; onPick: (id: string | null | undefined) => void }) {
+  const query = useSignal('')
+  const expanded = useSignal(false)
+  const all = deckTypesByFrequency.value
+  const searching = query.value.trim() !== ''
+  const list = searching ? searchDeckTypes(all, query.value).slice(0, 24) : all.slice(0, expanded.value ? 200 : 9)
+  const selected = props.value
+  const showSelected = typeof selected === 'string' && !list.some((d) => d.id === selected)
+  return (
+    <div class="field">
+      <span class="field-label">相手デッキ</span>
+      <input
+        class="input"
+        type="search"
+        placeholder="検索（かな・略称）"
+        aria-label="相手デッキを検索"
+        value={query.value}
+        onInput={(e) => {
+          query.value = e.currentTarget.value
+        }}
+      />
+      <div class="chips">
+        {showSelected && (
+          <button type="button" class="chip" aria-pressed="true" onClick={() => props.onPick(undefined)}>
+            {oppName(selected)}
+          </button>
+        )}
+        {list.map((d) => (
+          <button
+            type="button"
+            key={d.id}
+            class="chip"
+            aria-pressed={selected === d.id}
+            onClick={() => {
+              props.onPick(selected === d.id ? undefined : d.id)
+              query.value = ''
+            }}
+          >
+            {d.name}
+          </button>
+        ))}
+        <button
+          type="button"
+          class="chip chip-quiet"
+          aria-pressed={selected === null}
+          onClick={() => props.onPick(selected === null ? undefined : null)}
+        >
+          不明
+        </button>
+        {!searching && (
+          <button
+            type="button"
+            class="chip chip-quiet"
+            onClick={() => {
+              expanded.value = !expanded.value
+            }}
+          >
+            {expanded.value ? '閉じる' : 'すべて表示'}
+          </button>
+        )}
+        {searching && list.length === 0 && <span class="hint">見つかりません。設定から相手デッキを追加できます。</span>}
+      </div>
+    </div>
+  )
+}
+
+/** 選んだ相手デッキに対する自分の成績と、過去の反省 */
+function MatchupPanel(props: { opp: string; deck: string | null }) {
+  const mine = repo.matches.value.filter((m) => m.opp === props.opp && (!props.deck || m.deck === props.deck))
+  const row = matchupOf(mine, props.opp)
+  const lessons = mine
+    .filter((m) => m.lesson)
+    .slice(-3)
+    .reverse()
+  return (
+    <section class="panel" aria-label="対面情報">
+      <h3 class="panel-title">対 {oppName(props.opp)}</h3>
+      {row ? (
+        <dl class="kv">
+          <div>
+            <dt>通算</dt>
+            <dd>
+              {record(row.all)}（{pct(row.wr, 0)}）
+            </dd>
+          </div>
+          <div>
+            <dt>先攻</dt>
+            <dd>
+              {record(row.first)}（{pct(winRate(row.first), 0)}）
+            </dd>
+          </div>
+          <div>
+            <dt>後攻</dt>
+            <dd>
+              {record(row.second)}（{pct(winRate(row.second), 0)}）
+            </dd>
+          </div>
+        </dl>
+      ) : (
+        <p class="hint">この対面の記録はまだありません。</p>
+      )}
+      {lessons.length > 0 && (
+        <ul class="lessons">
+          {lessons.map((m) => (
+            <li key={m.id}>{m.lesson}</li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function TagPicker(props: { result: 'win' | 'loss' | null; value: string[]; onChange: (tags: string[]) => void }) {
+  const defs = Object.entries(tagDefs.value).filter(
+    ([, def]) => !def.hidden && (props.result === null || def.kind === 'both' || def.kind === props.result),
+  )
+  return (
+    <div class="chips">
+      {defs.map(([id, def]) => {
+        const on = props.value.includes(id)
+        return (
+          <button
+            type="button"
+            key={id}
+            class="chip chip-small"
+            aria-pressed={on}
+            onClick={() => props.onChange(on ? props.value.filter((t) => t !== id) : [...props.value, id])}
+          >
+            {def.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function EditDialog(props: { match: Match; onClose: () => void }) {
+  const m = props.match
+  const form = useSignal({
+    coin: m.coin,
+    turn: m.turn,
+    opp: m.opp as string | null | undefined,
+    result: m.result,
+    score: m.score === null || m.score === undefined ? '' : String(m.score),
+    tags: m.tags ?? [],
+    note: m.note ?? '',
+    lesson: m.lesson ?? '',
+  })
+  const set = (changes: Partial<typeof form.value>) => {
+    form.value = { ...form.value, ...changes }
+  }
+  const f = form.value
+  const scoreLabel = SCORE_LABEL[m.mode]
+  const save = () => {
+    const score = f.score.trim() === '' ? null : Number(f.score)
+    repo.updateMatch(m.id, {
+      coin: f.coin,
+      turn: f.turn,
+      opp: f.opp ?? null,
+      result: f.result,
+      score: score !== null && Number.isFinite(score) ? score : null,
+      tags: f.tags.length ? f.tags : null,
+      note: f.note.trim() || null,
+      lesson: f.lesson.trim() || null,
+    })
+    props.onClose()
+  }
+  const remove = () => {
+    const removed = repo.deleteMatch(m.id)
+    props.onClose()
+    if (removed)
+      notify({ text: '記録を削除しました', action: { label: '元に戻す', run: () => repo.restoreMatch(removed) } })
+  }
+  return (
+    <Dialog title={`${formatTime(m.ts)} の対戦`} onClose={props.onClose}>
+      <p class="hint">
+        {MODE_LABEL[m.mode]}・{deckName(m.deck)}
+      </p>
+      <Toggle
+        label="結果"
+        value={f.result}
+        options={['win', 'loss', 'draw'] as const}
+        names={RESULT_LABEL}
+        onPick={(v) => v && set({ result: v })}
+      />
+      <Toggle
+        label="コイン"
+        value={f.coin}
+        options={['heads', 'tails'] as const}
+        names={COIN_LABEL}
+        onPick={(v) => set({ coin: v })}
+      />
+      <Toggle
+        label="順番"
+        value={f.turn}
+        options={['first', 'second'] as const}
+        names={TURN_LABEL}
+        onPick={(v) => set({ turn: v })}
+      />
+      <OppPicker value={f.opp} onPick={(opp) => set({ opp })} />
+      {scoreLabel && (
+        <label class="field">
+          <span class="field-label">対戦後の{scoreLabel}</span>
+          <input
+            class="input"
+            inputMode="decimal"
+            value={f.score}
+            onInput={(e) => set({ score: e.currentTarget.value })}
+          />
+        </label>
+      )}
+      <div class="field">
+        <span class="field-label">タグ</span>
+        <TagPicker result={f.result === 'draw' ? null : f.result} value={f.tags} onChange={(tags) => set({ tags })} />
+      </div>
+      <label class="field">
+        <span class="field-label">メモ</span>
+        <textarea class="input" rows={2} value={f.note} onInput={(e) => set({ note: e.currentTarget.value })} />
+      </label>
+      <label class="field">
+        <span class="field-label">反省（次に同じ相手と当たった時に表示）</span>
+        <textarea class="input" rows={2} value={f.lesson} onInput={(e) => set({ lesson: e.currentTarget.value })} />
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-danger" onClick={remove}>
+          削除
+        </button>
+        <span class="spacer" />
+        <button type="button" class="btn" onClick={props.onClose}>
+          やめる
+        </button>
+        <button type="button" class="btn btn-primary" onClick={save}>
+          保存
+        </button>
+      </div>
+    </Dialog>
+  )
+}
+
+function RecentList(props: { onEdit: (m: Match) => void }) {
+  const recent = repo.matches.value.slice(-20).reverse()
+  if (recent.length === 0) return <p class="hint">まだ記録がありません。上のボタンから 1 戦目を記録してください。</p>
+  return (
+    <ul class="recent">
+      {recent.map((m) => (
+        <li key={m.id}>
+          <button type="button" class="recent-row" onClick={() => props.onEdit(m)}>
+            <span class={`mark mark-${m.result}`} role="img" aria-label={RESULT_LABEL[m.result]}>
+              {RESULT_MARK[m.result]}
+            </span>
+            <span class="recent-main">
+              <span class={m.opp === null ? 'recent-opp needs-fix' : 'recent-opp'}>
+                {m.opp === null ? '相手デッキ未入力' : oppName(m.opp)}
+              </span>
+              <span class="recent-sub">
+                {formatClock(m.ts)}・{MODE_LABEL[m.mode]}
+                {m.turn ? `・${TURN_LABEL[m.turn]}` : ''}
+                {typeof m.score === 'number' ? `・${m.score}` : ''}
+              </span>
+            </span>
+            <span class="recent-edit">編集</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export function LogScreen() {
+  const editing = useSignal<Match | null>(null)
+  const showDetails = useSignal(false)
+  const profile = repo.profile.value
+  const d = draft.value
+  const mode = profile.mode
+  const matches = repo.matches.value
+  const now = Date.now()
+  const rank = repo.rank.value
+  const scoreLabel = SCORE_MODES.includes(mode) ? SCORE_LABEL[mode] : undefined
+  const lastScore = scoreLabel
+    ? scoreSeries(
+        matches.filter((m) => m.season === seasonKey(now)),
+        mode,
+      ).at(-1)?.score
+    : undefined
+
+  const today = tallyOf(applyFilter(matches, { period: 'today', mode: 'all', deck: 'all' }, now))
+  const session = tallyOf(currentSession(matches, now))
+
+  const pickCoin = (coin: Coin | null) => {
+    const auto = coin === null ? d.turn : coin === 'heads' ? profile.headsTurn : other(profile.headsTurn)
+    setDraft({ coin, turn: auto })
+  }
+
+  const commit = (result: Result) => {
+    const score = d.score.trim() === '' ? null : Number(d.score)
+    const before = mode === 'ranked' ? rank : null
+    const match = repo.addMatch({
+      mode,
+      deck: profile.activeDeck,
+      coin: d.coin,
+      turn: d.turn,
+      opp: d.opp ?? null,
+      result,
+      score: scoreLabel && score !== null && Number.isFinite(score) ? score : null,
+      tags: d.tags.length ? d.tags : null,
+      note: d.note.trim() || null,
+      lesson: d.lesson.trim() || null,
+    })
+    clearDraft()
+    showDetails.value = false
+    let text = `${RESULT_LABEL[result]}を記録しました（対 ${oppName(match.opp)}）`
+    if (before) {
+      const { next, event } = applyResult(before, result, rankRules.value)
+      if (event === 'promote') text = `昇格：${rankLabel(next, rankRules.value)}。${text}`
+      if (event === 'demote') text = `降格：${rankLabel(next, rankRules.value)}。${text}`
+    }
+    notify({ text, action: { label: '取り消す', run: () => repo.deleteMatch(match.id) } })
+  }
+
+  return (
+    <div class="screen">
+      <section class="card">
+        <div class="row">
+          <label class="field grow">
+            <span class="field-label">モード</span>
+            <select
+              class="input"
+              value={mode}
+              onChange={(e) => repo.patchProfile({ mode: e.currentTarget.value as typeof mode })}
+            >
+              {MODES.map((m) => (
+                <option key={m} value={m}>
+                  {MODE_LABEL[m]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label class="field grow">
+            <span class="field-label">使用デッキ</span>
+            <select
+              class="input"
+              value={profile.activeDeck ?? ''}
+              onChange={(e) => {
+                const value = e.currentTarget.value
+                if (value === '+') go('prefs')
+                else repo.patchProfile({ activeDeck: value || null })
+              }}
+            >
+              <option value="">未設定</option>
+              {activeDecks.value.map((deck) => (
+                <option key={deck.id} value={deck.id}>
+                  {deck.name}
+                </option>
+              ))}
+              <option value="+">＋ デッキを追加…</option>
+            </select>
+          </label>
+        </div>
+        <p class="status-line">
+          <span>{seasonLabel(seasonKey(now))}</span>
+          {mode === 'ranked' &&
+            (rank ? (
+              <span>
+                {rankLabel(rank, rankRules.value)}・あと {rank.left} 勝で昇格
+              </span>
+            ) : (
+              <button type="button" class="link" onClick={() => go('prefs')}>
+                現在のランクを設定する
+              </button>
+            ))}
+          {scoreLabel && lastScore !== undefined && (
+            <span>
+              現在の{scoreLabel} {lastScore}
+            </span>
+          )}
+        </p>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <Toggle
+            label="コイントス"
+            value={d.coin}
+            options={['heads', 'tails'] as const}
+            names={COIN_LABEL}
+            onPick={pickCoin}
+          />
+          <Toggle
+            label="順番"
+            value={d.turn}
+            options={['first', 'second'] as const}
+            names={TURN_LABEL}
+            onPick={(turn) => setDraft({ turn })}
+          />
+        </div>
+        <OppPicker value={d.opp} onPick={(opp) => setDraft({ opp })} />
+        {typeof d.opp === 'string' && <MatchupPanel opp={d.opp} deck={profile.activeDeck} />}
+
+        {scoreLabel && (
+          <label class="field">
+            <span class="field-label">対戦後の{scoreLabel}（省略可）</span>
+            <input
+              class="input"
+              inputMode="decimal"
+              placeholder={lastScore !== undefined ? `前回 ${lastScore}` : ''}
+              value={d.score}
+              onInput={(e) => setDraft({ score: e.currentTarget.value })}
+            />
+          </label>
+        )}
+
+        <button
+          type="button"
+          class="link"
+          aria-expanded={showDetails.value}
+          onClick={() => {
+            showDetails.value = !showDetails.value
+          }}
+        >
+          {showDetails.value ? '詳細を閉じる' : 'タグ・メモ・反省を付ける'}
+        </button>
+        {showDetails.value && (
+          <div class="details">
+            <TagPicker result={null} value={d.tags} onChange={(tags) => setDraft({ tags })} />
+            <label class="field">
+              <span class="field-label">メモ</span>
+              <textarea
+                class="input"
+                rows={2}
+                value={d.note}
+                onInput={(e) => setDraft({ note: e.currentTarget.value })}
+              />
+            </label>
+            <label class="field">
+              <span class="field-label">反省（次に同じ相手と当たった時に表示）</span>
+              <textarea
+                class="input"
+                rows={2}
+                value={d.lesson}
+                onInput={(e) => setDraft({ lesson: e.currentTarget.value })}
+              />
+            </label>
+          </div>
+        )}
+
+        <div class="result-row">
+          <button type="button" class="btn btn-result btn-win" onClick={() => commit('win')}>
+            勝ち
+          </button>
+          <button type="button" class="btn btn-result btn-loss" onClick={() => commit('loss')}>
+            負け
+          </button>
+          <button type="button" class="btn btn-draw" onClick={() => commit('draw')}>
+            引き分け
+          </button>
+        </div>
+      </section>
+
+      <section class="card">
+        <dl class="kv">
+          <div>
+            <dt>今日</dt>
+            <dd>
+              {record(today)}（{pct(winRate(today), 0)}）
+            </dd>
+          </div>
+          <div>
+            <dt>今のセッション</dt>
+            <dd>
+              {record(session)}（{pct(winRate(session), 0)}）
+            </dd>
+          </div>
+        </dl>
+        <h2 class="card-title">直近の対戦</h2>
+        <RecentList
+          onEdit={(m) => {
+            editing.value = m
+          }}
+        />
+      </section>
+
+      {editing.value && (
+        <EditDialog
+          key={editing.value.id}
+          match={editing.value}
+          onClose={() => {
+            editing.value = null
+          }}
+        />
+      )}
+    </div>
+  )
+}

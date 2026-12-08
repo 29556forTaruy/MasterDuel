@@ -1,0 +1,242 @@
+import 'fake-indexeddb/auto'
+import { describe, expect, it } from 'vitest'
+import { DEFAULT_RANK_RULES, initialState } from '../../src/domain/rank'
+import { jstToTs } from '../../src/domain/season'
+import { ClaudeDocStore } from '../../src/store/claudeDb'
+import { memoryStore } from '../../src/store/docstore'
+import { openIdbStore } from '../../src/store/idb'
+import { memorySmallStore } from '../../src/store/local'
+import { mergeInto } from '../../src/store/patch'
+import { type NewMatch, Repo, satisfied } from '../../src/store/repo'
+import { FakeDb, settle } from './fakeDb'
+
+const ROOT = 'data/users/u1'
+const T0 = jstToTs(2026, 12, 9, 13, 0)
+
+function clock(start = T0) {
+  let t = start
+  return () => {
+    t += 1000
+    return t
+  }
+}
+
+const game = (result: NewMatch['result'], extra: Partial<NewMatch> = {}): NewMatch => ({
+  mode: 'ranked',
+  deck: 'd1',
+  coin: 'heads',
+  turn: 'first',
+  opp: 'snake-eye',
+  result,
+  ...extra,
+})
+
+function claudeRepo(db: FakeDb, small = memorySmallStore(), now = clock()) {
+  const repo = new Repo(small, now)
+  repo.attach(new ClaudeDocStore(db, ROOT))
+  return repo
+}
+
+describe('mergeInto / satisfied', () => {
+  it('入れ子はマージし、配列は置き換える', () => {
+    const merged = mergeInto({ a: { x: 1, y: [1, 2] }, b: 1 }, { a: { y: [3], z: 2 } })
+    expect(merged).toEqual({ a: { x: 1, y: [3], z: 2 }, b: 1 })
+  })
+  it('更新時刻が新しいサーバー側の内容は「含んでいる」とみなす', () => {
+    expect(satisfied({ m: { a: { u: 5, v: 'new' } } }, { m: { a: { u: 3, v: 'old' } } })).toBe(true)
+    expect(satisfied({ m: { a: { u: 2, v: 'x' } } }, { m: { a: { u: 3, v: 'old' } } })).toBe(false)
+    expect(satisfied(undefined, { m: {} })).toBe(false)
+  })
+})
+
+describe('Repo（Claude 版データベース）', () => {
+  it('記録するとすぐ画面に出て、サーバー確定後に送信待ちが空になる', async () => {
+    const db = new FakeDb()
+    const repo = claudeRepo(db)
+    const m = repo.addMatch(game('win'))
+    expect(repo.matches.value.map((x) => x.id)).toEqual([m.id])
+    expect(repo.sync.value.pending).toBeGreaterThan(0)
+    await settle()
+    expect(repo.sync.value.pending).toBe(0)
+    expect(repo.sync.value.state).toBe('ok')
+    expect(repo.matches.value).toHaveLength(1)
+    const path = `${ROOT}/log/2026-12/${m.day}~${repo.writer}`
+    expect(db.data.get(path)?.m).toHaveProperty(m.id)
+    expect(db.data.get(`${ROOT}/profile`)?.seasons).toEqual({ '2026-12': true })
+  })
+
+  it('文書の作成は 1 回だけで、以後はマージ更新する', async () => {
+    const db = new FakeDb()
+    const repo = claudeRepo(db)
+    repo.addMatch(game('win'))
+    await settle()
+    repo.addMatch(game('loss'))
+    await settle()
+    const logWrites = db.log.filter((l) => l.includes('/log/'))
+    expect(logWrites.filter((l) => l.startsWith('set'))).toHaveLength(1)
+    expect(logWrites.filter((l) => l.startsWith('update'))).toHaveLength(1)
+    expect(repo.matches.value).toHaveLength(2)
+  })
+
+  it('2 台で同時に記録しても互いの記録を消さない', async () => {
+    const db = new FakeDb()
+    const a = claudeRepo(db, memorySmallStore(), clock(T0))
+    const b = claudeRepo(db, memorySmallStore(), clock(T0 + 500))
+    a.addMatch(game('win'))
+    b.addMatch(game('loss'))
+    a.addMatch(game('win'))
+    b.addMatch(game('win'))
+    await settle(60)
+    expect(a.matches.value).toHaveLength(4)
+    expect(b.matches.value.map((m) => m.id)).toEqual(a.matches.value.map((m) => m.id))
+    expect(a.sync.value.pending).toBe(0)
+    expect(b.sync.value.pending).toBe(0)
+  })
+
+  it('他の端末の記録を編集・削除しても、新しい方が全端末で採用される', async () => {
+    const db = new FakeDb()
+    const a = claudeRepo(db, memorySmallStore(), clock(T0))
+    const b = claudeRepo(db, memorySmallStore(), clock(T0 + 60_000))
+    const m = a.addMatch(game('win'))
+    await settle()
+    b.updateMatch(m.id, { opp: 'tenpai', note: '型違い' })
+    await settle()
+    expect(a.findMatch(m.id)?.opp).toBe('tenpai')
+    expect(a.findMatch(m.id)?.note).toBe('型違い')
+    const removed = b.deleteMatch(m.id)
+    await settle()
+    expect(a.matches.value).toHaveLength(0)
+    if (removed) b.restoreMatch(removed)
+    await settle()
+    expect(a.matches.value).toHaveLength(1)
+  })
+
+  it('通信できない間は送信待ちに残り、開き直した後に送られる', async () => {
+    const db = new FakeDb()
+    const small = memorySmallStore()
+    db.offline = true
+    const first = claudeRepo(db, small)
+    const m = first.addMatch(game('win'))
+    await settle()
+    expect(first.sync.value.pending).toBeGreaterThan(0)
+    expect(db.data.size).toBe(0)
+    first.dispose()
+
+    db.offline = false
+    const second = claudeRepo(db, small)
+    expect(second.matches.value.map((x) => x.id)).toEqual([m.id])
+    await settle(60)
+    expect(second.sync.value.pending).toBe(0)
+    expect(second.matches.value.map((x) => x.id)).toEqual([m.id])
+    expect([...db.data.keys()].some((k) => k.includes('/log/2026-12/'))).toBe(true)
+  })
+
+  it('保存先がない間の記録は消えず、接続後に送られる', async () => {
+    const db = new FakeDb()
+    const repo = new Repo(memorySmallStore(), clock())
+    repo.addMatch(game('win'))
+    repo.setUnavailable('接続できません')
+    expect(repo.sync.value.state).toBe('nostore')
+    expect(repo.matches.value).toHaveLength(1)
+    repo.attach(new ClaudeDocStore(db, ROOT))
+    await settle()
+    expect(repo.sync.value.pending).toBe(0)
+    expect(repo.matches.value).toHaveLength(1)
+  })
+
+  it('確定した読み取りがない間は文書を作らない', async () => {
+    const db = new FakeDb()
+    db.staleReads = true
+    const repo = claudeRepo(db)
+    repo.addMatch(game('win'))
+    await settle()
+    expect(db.log).toHaveLength(0)
+    expect(repo.sync.value.pending).toBeGreaterThan(0)
+  })
+
+  it('ランク状態は記録から進み、手動設定が新しければそちらを使う', async () => {
+    const db = new FakeDb()
+    const repo = claudeRepo(db)
+    repo.setRank(initialState('gold', 5, DEFAULT_RANK_RULES))
+    repo.addMatch(game('win'))
+    expect(repo.rank.value).toMatchObject({ rank: 'gold', tier: 5, left: 3 })
+    repo.addMatch(game('win'))
+    repo.addMatch(game('win'))
+    repo.addMatch(game('win'))
+    expect(repo.rank.value).toMatchObject({ rank: 'gold', tier: 4, left: 4 })
+    repo.setRank(initialState('platinum', 5, DEFAULT_RANK_RULES))
+    expect(repo.rank.value).toMatchObject({ rank: 'platinum', tier: 5 })
+    await settle()
+    expect(repo.rank.value).toMatchObject({ rank: 'platinum', tier: 5 })
+  })
+
+  it('デッキと設定を保存できる', async () => {
+    const db = new FakeDb()
+    const repo = claudeRepo(db)
+    repo.saveDeck({ id: 'd1', name: '炎王スネークアイ', createdAt: 1 })
+    repo.patchProfile({ activeDeck: 'd1', headsTurn: 'second' })
+    await settle()
+    const other = claudeRepo(db)
+    await settle()
+    expect(other.decks.value.map((d) => d.name)).toEqual(['炎王スネークアイ'])
+    expect(other.profile.value).toMatchObject({ activeDeck: 'd1', headsTurn: 'second' })
+  })
+})
+
+describe('Repo（端末内保存）', () => {
+  it('メモリ保存で記録と読み直しができる', async () => {
+    const store = memoryStore()
+    const a = new Repo(memorySmallStore(), clock())
+    a.attach(store)
+    a.addMatch(game('win'))
+    a.addMatch(game('loss'))
+    await settle()
+    expect(a.sync.value.pending).toBe(0)
+    const b = new Repo(memorySmallStore(), clock())
+    b.attach(store)
+    await settle()
+    expect(b.matches.value).toHaveLength(2)
+  })
+
+  it('IndexedDB に保存した内容を開き直して読める', async () => {
+    const wait = () => new Promise((r) => setTimeout(r, 30))
+    const store = await openIdbStore(indexedDB, 'test-db')
+    if (!store) throw new Error('IndexedDB を開けません')
+    const a = new Repo(memorySmallStore(), clock())
+    a.attach(store)
+    a.addMatch(game('win'))
+    await wait()
+    expect(a.sync.value.pending).toBe(0)
+    const again = await openIdbStore(indexedDB, 'test-db')
+    if (!again) throw new Error('IndexedDB を開けません')
+    const b = new Repo(memorySmallStore(), clock())
+    b.attach(again)
+    await wait()
+    expect(b.matches.value).toHaveLength(1)
+  })
+
+  it('書き出し → 別の保存先へ読み込みで元に戻り、2 回読み込んでも増えない', async () => {
+    const a = new Repo(memorySmallStore(), clock())
+    a.attach(memoryStore())
+    a.saveDeck({ id: 'd1', name: 'デッキA', createdAt: 1 })
+    a.addMatch(game('win'))
+    a.addMatch(game('loss', { ts: jstToTs(2026, 11, 20, 21, 0) }))
+    const removed = a.addMatch(game('win'))
+    a.deleteMatch(removed.id)
+    await settle()
+    const file = JSON.parse(JSON.stringify(await a.exportData()))
+    expect(file.matches).toHaveLength(2)
+
+    const b = new Repo(memorySmallStore(), clock())
+    b.attach(memoryStore())
+    await settle()
+    expect(await b.importData(file)).toMatchObject({ matches: 2, decks: 1 })
+    await settle()
+    expect(await b.importData(file)).toMatchObject({ matches: 0, decks: 0 })
+    await settle()
+    await b.loadAllSeasons()
+    expect(b.matches.value.map((m) => m.id)).toEqual(file.matches.map((m: { id: string }) => m.id))
+    expect(b.decks.value).toHaveLength(1)
+    await expect(b.importData({ app: 'other' })).rejects.toThrow()
+  })
+})
