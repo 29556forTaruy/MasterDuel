@@ -1,5 +1,5 @@
 import { useSignal } from '@preact/signals'
-import type { AiClient } from '../../ai/client'
+import { type AiClient, AiError } from '../../ai/client'
 import { dateImported, type ImportedMatch, parseImported } from '../../ai/parseImported'
 import { imagePrompt } from '../../ai/prompts'
 import { MODE_LABEL, type Mode } from '../../domain/types'
@@ -145,8 +145,8 @@ export function ImageImport({ client, close }: { client: AiClient; close: () => 
         rows.value = parsed.map((m, key) => ({ ...m, key }))
         files.value = []
       } else error.value = '読み取れた対戦がありません。別の画像をお試しください。'
-    } catch {
-      error.value = '画像を読み取れませんでした。もう一度お試しください。'
+    } catch (e) {
+      error.value = e instanceof AiError ? e.message : '画像を読み取れませんでした。もう一度お試しください。'
     } finally {
       pending.value = false
     }

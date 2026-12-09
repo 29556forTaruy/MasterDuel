@@ -809,7 +809,7 @@ export function PrefsScreen() {
       <Diagnostics />
       <section class="card">
         <h2 class="card-title">このツールについて</h2>
-        <p class="hint">独立版のカード名・読み・種別の出典は DawnbrandBots の yaml-yugi です。</p>
+        <p class="hint">カード名・読み・種別の出典は DawnbrandBots の yaml-yugi です。</p>
         {cardDataMissing.value && <p class="hint">カード機能は使えません（カードデータを読み込めませんでした）。</p>}
         <p class="hint">
           MD戦績ノートは個人が作った非公式のツールで、KONAMI

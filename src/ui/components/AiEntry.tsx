@@ -1,7 +1,7 @@
 import { useSignal } from '@preact/signals'
 import { useCallback, useEffect } from 'preact/hooks'
 import { aiClient } from '../../ai/claude'
-import type { AiClient } from '../../ai/client'
+import { type AiClient, AiError } from '../../ai/client'
 import { reflectionPrompt, sessionText } from '../../ai/prompts'
 import { currentSession } from '../../domain/session'
 import { oppName, repo, tagDefs } from '../app'
@@ -33,8 +33,8 @@ function Reflection({ client }: { client: AiClient }) {
       const answer = await client.ask({ prompt: `${reflectionPrompt}\n\n${text}` })
       if (answer.trim()) response.value = answer
       else error.value = '振り返りの文章を受け取れませんでした。'
-    } catch {
-      error.value = '振り返りを取得できませんでした。もう一度お試しください。'
+    } catch (e) {
+      error.value = e instanceof AiError ? e.message : '振り返りを取得できませんでした。もう一度お試しください。'
     } finally {
       pending.value = false
     }
@@ -77,7 +77,7 @@ export function AiEntry({ kind, client = aiClient }: { kind: 'image' | 'reflecti
   useEffect(() => {
     let active = true
     available.value = false
-    client.available().then(
+    client.available(kind === 'image').then(
       (ok) => {
         if (active) available.value = ok
       },
@@ -86,7 +86,7 @@ export function AiEntry({ kind, client = aiClient }: { kind: 'image' | 'reflecti
     return () => {
       active = false
     }
-  }, [client])
+  }, [client, kind])
   if (!available.value) return null
   const title = kind === 'image' ? '画面写真から取り込む' : '今のセッションを振り返る'
   return (

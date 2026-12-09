@@ -21,7 +21,11 @@ function isCard(value: unknown): value is Card {
 
 async function load() {
   try {
-    const response = await fetch('./data/cards.json', { mode: 'same-origin', redirect: 'error' })
+    // アーティファクト版では、ページと一緒に公開したファイルを相対パスで読む。
+    const response = await fetch(
+      './data/cards.json',
+      claudeApi() ? undefined : { mode: 'same-origin', redirect: 'error' },
+    )
     if (!response.ok) throw new Error('カードデータを取得できません')
     const data = await response.json()
     if (data?.v !== 1 || !Array.isArray(data.cards) || !data.cards.length || !data.cards.every(isCard)) {
@@ -33,10 +37,13 @@ async function load() {
   }
 }
 
-/** カードを使う画面が初めて開かれた時だけ、独立版の配信元から読み込む。 */
+/**
+ * カードを使う画面が初めて開かれた時だけ読み込む。
+ * 独立版は配信元から、アーティファクト版は一緒に公開したファイルから読む。
+ */
 export function useCardCatalog(needed = true) {
   useEffect(() => {
-    if (needed && __PWA__ && claudeApi() === null && !loading) loading = load()
+    if (needed && (__PWA__ || claudeApi() !== null) && !loading) loading = load()
   }, [needed])
   return catalog.value
 }
