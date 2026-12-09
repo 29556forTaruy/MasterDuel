@@ -2,6 +2,7 @@ import { useSignal } from '@preact/signals'
 import { useRef } from 'preact/hooks'
 import { handProbability } from '../../calc/hypergeo'
 import { pct } from '../app'
+import { DeckGroups } from '../components/DeckGroups'
 
 interface CardGroup {
   id: number
@@ -75,6 +76,13 @@ export function HandCalculator() {
   return (
     <section class="card">
       <h2 class="card-title">初手確率</h2>
+      <DeckGroups
+        groups={cards}
+        apply={(total, copies) => {
+          deck.value = total
+          groups.value = cards.map((g) => ({ ...g, copies: copies.get(g.id) ?? 0 }))
+        }}
+      />
       <div class="row row-wrap">
         <CountField
           label="デッキ枚数"

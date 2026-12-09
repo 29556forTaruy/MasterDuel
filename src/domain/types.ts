@@ -51,7 +51,13 @@ export interface Match {
   x?: boolean
 }
 
+export interface DeckCard {
+  name: string
+  n: number
+}
+
 export interface MyDeck {
+  list?: DeckCard[] | null
   id: string
   name: string
   /** 対応する相手デッキ種別 id（任意） */

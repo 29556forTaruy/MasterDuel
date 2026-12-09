@@ -1,4 +1,5 @@
 import { signal } from '@preact/signals'
+import { validDeckList } from '../cards/deckList'
 import { newId } from '../domain/ids'
 import { applyResult, DEFAULT_RANK_RULES } from '../domain/rank'
 import { dayKey, seasonKey } from '../domain/season'
@@ -575,6 +576,7 @@ export class Repo {
   }
 
   saveDeck(deck: Omit<MyDeck, 'u'>): void {
+    if (deck.list != null && !validDeckList(deck.list)) throw new Error('デッキリストの枚数か行数が不正です')
     const record = stripUndefined({
       ...deck,
       type: deck.type ?? null,
@@ -633,6 +635,9 @@ export class Repo {
   async importData(raw: unknown): Promise<{ matches: number; decks: number; deckTypes: number; notes: number }> {
     if (!isPlainObject(raw) || raw.app !== 'md-senseki-note' || raw.schema !== 1) {
       throw new Error('このアプリの書き出しファイルではありません')
+    }
+    if (Array.isArray(raw.decks) && raw.decks.some((d) => d?.list != null && !validDeckList(d.list))) {
+      throw new Error('デッキリストを確認してください。枚数は正の整数で、1 デッキ 100 行までです')
     }
     const incoming = (Array.isArray(raw.matches) ? raw.matches : []).filter(isMatch)
     const seasons = new Set(incoming.map((m) => m.season))

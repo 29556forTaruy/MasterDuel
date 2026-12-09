@@ -1,17 +1,33 @@
 import { useSignal } from '@preact/signals'
 import { useEffect } from 'preact/hooks'
+import { cardDataMissing, useCardCatalog } from '../../cards/db'
+import { parseDeckTypes } from '../../data/deckTypes'
 import { newId } from '../../domain/ids'
 import { DEFAULT_RANK_RULES, initialState, normalize as normalizeRank, RANK_ORDER, ruleOf } from '../../domain/rank'
 import { formatTime } from '../../domain/season'
-import { MODE_LABEL, type MyDeck, type RankName, type RankRules, type Turn } from '../../domain/types'
+import { type DeckType, MODE_LABEL, type MyDeck, type RankName, type RankRules, type Turn } from '../../domain/types'
 import { readJson } from '../../store/local'
-import { deckTypes, isArtifact, notify, oppName, rankRules, repo, saveFile, small, storageProtection } from '../app'
+import {
+  allDeckTypes,
+  deckTypes,
+  isArtifact,
+  notify,
+  oppName,
+  rankRules,
+  repo,
+  saveFile,
+  small,
+  storageProtection,
+} from '../app'
 import { backupReminder, type ExportCheckpoint, isIosSafariTab } from '../backup'
+import { DeckListEditor } from '../components/DeckListEditor'
 import { Confirm, Dialog } from '../components/Dialog'
 
 const today = (): string => new Date().toISOString().slice(0, 10)
 
 function Decks() {
+  const catalog = useCardCatalog()
+  const editing = useSignal<MyDeck | null>(null)
   const name = useSignal('')
   const renaming = useSignal<MyDeck | null>(null)
   const newName = useSignal('')
@@ -35,6 +51,17 @@ function Decks() {
               {profile.activeDeck === deck.id && <span class="badge">使用中</span>}
               {deck.archived && <span class="badge">しまった</span>}
             </span>
+            {catalog && (
+              <button
+                type="button"
+                class="btn btn-small"
+                onClick={() => {
+                  editing.value = deck
+                }}
+              >
+                デッキリスト
+              </button>
+            )}
             {!deck.archived && profile.activeDeck !== deck.id && (
               <button type="button" class="btn btn-small" onClick={() => repo.patchProfile({ activeDeck: deck.id })}>
                 使う
@@ -84,6 +111,15 @@ function Decks() {
         </button>
       </form>
       <p class="hint">構築を大きく変えた時は、新しいデッキとして追加すると成績を分けて比べられます。</p>
+      {catalog && editing.value && (
+        <DeckListEditor
+          deck={editing.value}
+          catalog={catalog}
+          close={() => {
+            editing.value = null
+          }}
+        />
+      )}
       {renaming.value && (
         <Dialog
           title="デッキ名の変更"
@@ -249,9 +285,66 @@ function Input() {
   )
 }
 
+function DeckTypeEditor({ deck, close }: { deck: DeckType; close: () => void }) {
+  const name = useSignal(deck.name)
+  const aliases = useSignal((deck.aliases ?? []).join('\n'))
+  return (
+    <Dialog title="相手デッキの編集" onClose={close}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          const value = name.value.trim()
+          if (!value) return
+          repo.saveDeckType(deck.id, {
+            name: value,
+            aliases: aliases.value
+              .split(/\r?\n/)
+              .map((alias) => alias.trim())
+              .filter(Boolean),
+          })
+          close()
+        }}
+      >
+        <label class="field">
+          <span class="field-label">デッキ名</span>
+          <input
+            class="input"
+            required
+            value={name.value}
+            onInput={(e) => {
+              name.value = e.currentTarget.value
+            }}
+          />
+        </label>
+        <label class="field">
+          <span class="field-label">別名（1 行に 1 つ）</span>
+          <textarea
+            class="input"
+            rows={3}
+            value={aliases.value}
+            onInput={(e) => {
+              aliases.value = e.currentTarget.value
+            }}
+          />
+        </label>
+        <div class="dialog-actions">
+          <button type="button" class="btn" onClick={close}>
+            やめる
+          </button>
+          <button type="submit" class="btn btn-primary" disabled={!name.value.trim()}>
+            保存
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
 function DeckTypes() {
   const name = useSignal('')
   const kana = useSignal('')
+  const lines = useSignal('')
+  const editing = useSignal<DeckType | null>(null)
   const overrides = repo.deckTypes.value
   const hidden = Object.entries(overrides).filter(([, o]) => o.hidden)
   const add = () => {
@@ -298,11 +391,50 @@ function DeckTypes() {
         </button>
       </form>
       <details>
-        <summary>一覧から隠す・戻す</summary>
+        <summary>まとめて追加</summary>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            const { added, skipped } = parseDeckTypes(lines.value, allDeckTypes.value)
+            for (const deck of added) repo.saveDeckType(newId('t'), { ...deck, custom: true })
+            lines.value = ''
+            notify({ text: `相手デッキを ${added.length} 件追加しました（${skipped} 件をスキップ）` })
+          }}
+        >
+          <label class="field">
+            <span class="field-label">1 行に 1 デッキ。読みと別名は省略できます。</span>
+            <textarea
+              class="input"
+              rows={4}
+              aria-label="まとめて追加する相手デッキ"
+              placeholder="名前,よみ,別名1 別名2"
+              value={lines.value}
+              onInput={(e) => {
+                lines.value = e.currentTarget.value
+              }}
+            />
+          </label>
+          <button type="submit" class="btn" disabled={!lines.value.trim()}>
+            一覧に追加
+          </button>
+        </form>
+      </details>
+      <details>
+        <summary>名前・別名を編集／一覧から隠す・戻す</summary>
         <ul class="list list-scroll">
           {deckTypes.value.map((d) => (
             <li key={d.id}>
               <span class="list-main">{d.name}</span>
+              <button
+                type="button"
+                class="btn btn-small"
+                aria-label={`${d.name}を編集`}
+                onClick={() => {
+                  editing.value = d
+                }}
+              >
+                編集
+              </button>
               <button type="button" class="btn btn-small" onClick={() => repo.saveDeckType(d.id, { hidden: true })}>
                 隠す
               </button>
@@ -325,6 +457,15 @@ function DeckTypes() {
           </>
         )}
       </details>
+      {editing.value && (
+        <DeckTypeEditor
+          key={editing.value.id}
+          deck={editing.value}
+          close={() => {
+            editing.value = null
+          }}
+        />
+      )}
     </section>
   )
 }
@@ -666,6 +807,8 @@ export function PrefsScreen() {
       <Diagnostics />
       <section class="card">
         <h2 class="card-title">このツールについて</h2>
+        <p class="hint">独立版のカード名・読み・種別の出典は DawnbrandBots の yaml-yugi です。</p>
+        {cardDataMissing.value && <p class="hint">カード機能は使えません（カードデータを読み込めませんでした）。</p>}
         <p class="hint">
           MD戦績ノートは個人が作った非公式のツールで、KONAMI
           とは関係ありません。ゲームの画面や通信には一切触れず、手で入力した内容だけを記録します。
