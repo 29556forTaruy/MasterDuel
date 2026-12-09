@@ -38,6 +38,8 @@ export interface KvBackend {
   /** prefix で始まるキーをすべて返す */
   list(prefix: string): Promise<{ path: string; data: Json }[]>
   put(path: string, data: Json): Promise<void>
+  /** 複数の接続から書き込める保存先では、読み取りとマージ更新をひとまとめにする。 */
+  merge?(path: string, patch: Json): Promise<void>
 }
 
 export class MemoryBackend implements KvBackend {
@@ -102,8 +104,12 @@ export class LocalDocStore implements DocStore {
   merge(path: string, patch: Json): Promise<void> {
     // 読んでから書くので、順番に 1 つずつ処理する
     const run = this.queue.then(async () => {
-      const current = await this.backend.get(path)
-      await this.backend.put(path, mergeInto(current, patch))
+      if (this.backend.merge) {
+        await this.backend.merge(path, patch)
+      } else {
+        const current = await this.backend.get(path)
+        await this.backend.put(path, mergeInto(current, patch))
+      }
       await this.notify(path)
     })
     this.queue = run.catch(() => undefined)

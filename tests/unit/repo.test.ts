@@ -265,6 +265,20 @@ describe('Repo（端末内保存）', () => {
     expect(b.matches.value).toHaveLength(1)
   })
 
+  it('IndexedDB の別接続から同じ対面の別の欄に同時に書き、両方の変更を残す', async () => {
+    const a = await openIdbStore(indexedDB, 'test-notes-two-tabs')
+    const b = await openIdbStore(indexedDB, 'test-notes-two-tabs')
+    if (!a || !b) throw new Error('IndexedDB を開けません')
+    await a.merge('notes', { items: { tenpai: { free: '残す欄', u: 1 } } })
+    await Promise.all([
+      a.merge('notes', { items: { tenpai: { stop: '序盤', u: 2 } } }),
+      b.merge('notes', { items: { tenpai: { first: '罠を残す', u: 3 } } }),
+    ])
+    expect((await b.getDoc('notes')).data?.items).toMatchObject({
+      tenpai: { stop: '序盤', first: '罠を残す', free: '残す欄' },
+    })
+  })
+
   it('書き出し → 別の保存先へ読み込みで元に戻り、2 回読み込んでも増えない', async () => {
     const a = new Repo(memorySmallStore(), clock())
     a.attach(memoryStore())

@@ -1,5 +1,5 @@
 import { type KvBackend, LocalDocStore } from './docstore'
-import type { Json } from './patch'
+import { type Json, mergeInto } from './patch'
 
 const DB_NAME = 'md-senseki-note'
 const STORE = 'docs'
@@ -38,9 +38,21 @@ export class IdbBackend implements KvBackend {
   }
 
   put(path: string, data: Json): Promise<void> {
+    return this.write((store) => store.put(data, path))
+  }
+
+  merge(path: string, patch: Json): Promise<void> {
+    // タブごとのキューの外でも直列化されるよう、読み取った文書を同じトランザクションで更新する。
+    return this.write((store) => {
+      const read = store.get(path)
+      read.onsuccess = () => store.put(mergeInto(read.result, patch), path)
+    })
+  }
+
+  private write(apply: (store: IDBObjectStore) => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const tx = this.db.transaction(STORE, 'readwrite')
-      tx.objectStore(STORE).put(data, path)
+      apply(tx.objectStore(STORE))
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
       tx.onabort = () => reject(tx.error)
