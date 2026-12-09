@@ -75,6 +75,19 @@ test('小窓では先頭 6 件と直近 3 戦が表示され、隠れた候補�
   const header = await page.locator('.top').boundingBox()
   const tabs = await page.getByRole('navigation').boundingBox()
   expect(header && tabs && tabs.y >= header.y && tabs.y + tabs.height <= header.y + header.height + 1).toBe(true)
+  await page.keyboard.press('?')
+  const help = page.getByRole('dialog', { name: 'キーボード操作' })
+  await expect(help).toBeVisible()
+  // 直前の記録通知が残っていても、一覧を最後まで読んで閉じられる。
+  const toastCenter = await page.locator('.toast').evaluate((toast) => {
+    const rect = toast.getBoundingClientRect()
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+  })
+  expect(
+    await help.evaluate((el, point) => el.contains(document.elementFromPoint(point.x, point.y)), toastCenter),
+  ).toBe(true)
+  await help.getByRole('button', { name: '閉じる' }).click()
+  await expect(help).toHaveCount(0)
   await page.setViewportSize({ width: 600, height: 420 })
   await expect(page.locator('.opponent-option:visible')).toHaveCount(6)
   await page.setViewportSize({ width: 340, height: 800 })
