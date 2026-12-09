@@ -1,5 +1,7 @@
 import { execSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 
@@ -53,16 +55,44 @@ function inlineAssets(): Plugin {
   }
 }
 
-export default defineConfig({
+function pagesAssets(): Plugin {
+  return {
+    name: 'mdn-pages-assets',
+    apply: 'build',
+    transformIndexHtml() {
+      return [
+        { tag: 'link', attrs: { rel: 'manifest', href: './manifest.webmanifest' } },
+        { tag: 'link', attrs: { rel: 'icon', type: 'image/svg+xml', href: './icons/icon.svg' } },
+        { tag: 'link', attrs: { rel: 'apple-touch-icon', href: './icons/apple-touch-icon.png' } },
+        { tag: 'meta', attrs: { name: 'apple-mobile-web-app-capable', content: 'yes' } },
+        { tag: 'meta', attrs: { name: 'apple-mobile-web-app-title', content: '戦績ノート' } },
+      ]
+    },
+    writeBundle({ dir }) {
+      if (!dir) throw new Error('独立版の出力先を確認できません')
+      const file = join(dir, 'sw.js')
+      const hash = createHash('sha256')
+        .update(readFileSync(join(dir, 'index.html')))
+        .digest('hex')
+        .slice(0, 16)
+      writeFileSync(file, readFileSync(file, 'utf8').replace('__MDN_BUILD__', hash))
+    },
+  }
+}
+
+export default defineConfig(({ mode }) => ({
+  publicDir: mode === 'pages' ? 'public' : false,
   base: './',
-  plugins: [inlineAssets()],
+  plugins: [inlineAssets(), mode === 'pages' && pagesAssets()],
   oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
   define: {
+    __PWA__: JSON.stringify(mode === 'pages'),
     __APP_VERSION__: JSON.stringify(pkg.version),
     __APP_COMMIT__: JSON.stringify(gitCommit()),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
   },
   build: {
+    outDir: mode === 'pages' ? 'dist-pages' : 'dist',
     target: 'es2022',
     modulePreload: false,
     cssCodeSplit: false,
@@ -73,4 +103,4 @@ export default defineConfig({
     include: ['tests/unit/**/*.test.ts'],
     environment: 'node',
   },
-})
+}))

@@ -5,9 +5,11 @@ import { DEFAULT_RANK_RULES } from '../domain/rank'
 import type { Coin, DeckType, Mode, RankRules, TagDef, Turn } from '../domain/types'
 import { browserSmallStore, readJson } from '../store/local'
 import { Repo } from '../store/repo'
+import { shareExport } from './backup'
 
 export const small = browserSmallStore()
 export const repo = new Repo(small)
+export const storageProtection = signal<boolean | null>(null)
 
 // ───────── 画面の切り替え ─────────
 
@@ -194,7 +196,14 @@ export async function saveFile(filename: string, data: string): Promise<boolean>
       return false
     }
   }
-  const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }))
+  if (!__PWA__) return false
+  const type = filename.endsWith('.csv') ? 'text/csv' : 'application/json'
+  const blob = new Blob([data], { type })
+  if (__PWA__ && typeof navigator.canShare === 'function' && typeof File === 'function') {
+    const file = new File([blob], filename, { type })
+    if (await shareExport(navigator, file)) return true
+  }
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
   a.download = filename
