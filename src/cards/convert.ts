@@ -19,7 +19,8 @@ export function convertCards(source: unknown): Card[] {
   const seen = new Set<string>()
   const cards: Card[] = []
   for (const entry of source) {
-    if (!entry || typeof entry.master_duel_rarity !== 'string' || !entry.master_duel_rarity.trim()) continue
+    // 出典のマスターデュエル収録情報は更新が遅れているので、収録の有無では絞らない。
+    if (!entry) continue
     const type: unknown = entry.card_type
     if (type !== 'Monster' && type !== 'Spell' && type !== 'Trap') continue
     const raw = entry.name?.ja

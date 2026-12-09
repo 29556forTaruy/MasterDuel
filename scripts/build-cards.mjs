@@ -30,7 +30,7 @@ try {
     source,
   ])
   const cards = convertCards(JSON.parse(await readFile(raw, 'utf8')))
-  if (!cards.length) throw new Error('日本語名のある収録カードを抽出できませんでした')
+  if (!cards.length) throw new Error('日本語名のあるカードを抽出できませんでした')
   const data = JSON.stringify({ v: 1, source, builtAt: new Date().toISOString(), cards })
   await mkdir(directory, { recursive: true })
   await writeFile(pending, data)

@@ -75,7 +75,10 @@ export function DeckListEditor({ deck, catalog, close }: { deck: MyDeck; catalog
               <li key={`${i}-${row.line}`}>{row.line}</li>
             ))}
           </ul>
-          <p class="hint">「{problem.line}」の候補を選ぶか、この行を外してカード名で検索してください。</p>
+          <p class="hint">
+            「{problem.line}
+            」はカード一覧にありません。候補を選ぶか、入力した名前のまま追加してください（新しいカードは一覧にないことがあります）。
+          </p>
           <div class="chips">
             {suggestions.map(([name]) => (
               <button
@@ -89,6 +92,15 @@ export function DeckListEditor({ deck, catalog, close }: { deck: MyDeck; catalog
                 {name}
               </button>
             ))}
+            <button
+              type="button"
+              class="btn btn-small"
+              onClick={() => {
+                if (add([{ name: problem.name, n: problem.n }])) unmatched.value = unmatched.value.slice(1)
+              }}
+            >
+              この名前のまま追加
+            </button>
             <button
               type="button"
               class="btn btn-small"
@@ -126,7 +138,20 @@ export function DeckListEditor({ deck, catalog, close }: { deck: MyDeck; catalog
               {name}
             </button>
           ))}
-          {!results.length && <p class="hint">該当するカードがありません。</p>}
+          {!results.length && (
+            <>
+              <p class="hint">該当するカードがありません。</p>
+              <button
+                type="button"
+                class="btn btn-small"
+                onClick={() => {
+                  if (add([{ name: query.value.trim(), n: 1 }])) query.value = ''
+                }}
+              >
+                「{query.value.trim()}」のまま追加
+              </button>
+            </>
+          )}
         </div>
       )}
       <h3 class="panel-title">
