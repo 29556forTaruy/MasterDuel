@@ -1,9 +1,12 @@
 import { useSignal } from '@preact/signals'
+import { useEffect } from 'preact/hooks'
 import { newId } from '../../domain/ids'
 import { DEFAULT_RANK_RULES, initialState, normalize as normalizeRank, RANK_ORDER, ruleOf } from '../../domain/rank'
 import { formatTime } from '../../domain/season'
 import { MODE_LABEL, type MyDeck, type RankName, type RankRules, type Turn } from '../../domain/types'
-import { deckTypes, isArtifact, notify, oppName, rankRules, repo, saveFile } from '../app'
+import { readJson } from '../../store/local'
+import { deckTypes, isArtifact, notify, oppName, rankRules, repo, saveFile, small, storageProtection } from '../app'
+import { backupReminder, type ExportCheckpoint, isIosSafariTab } from '../backup'
 import { Confirm, Dialog } from '../components/Dialog'
 
 const today = (): string => new Date().toISOString().slice(0, 10)
@@ -334,20 +337,76 @@ function csv(rows: (string | number | null | undefined)[][]): string {
   return `﻿${rows.map((r) => r.map(cell).join(',')).join('\r\n')}\r\n`
 }
 
+const EXPORT_KEY = 'mdn:last-export'
+const INSTALL_HINT_KEY = 'mdn:install-hint-dismissed'
+
+function InstallHint() {
+  const dismissed = useSignal(small.get(INSTALL_HINT_KEY) === '1')
+  if (dismissed.value || !isIosSafariTab(navigator)) return null
+  return (
+    <aside class="card">
+      <p>ホーム画面に追加すると、記録が消えにくくなります（共有ボタン → ホーム画面に追加）。</p>
+      <button
+        type="button"
+        class="link"
+        onClick={() => {
+          small.set(INSTALL_HINT_KEY, '1')
+          dismissed.value = true
+        }}
+      >
+        案内を閉じる
+      </button>
+    </aside>
+  )
+}
+
 function Backup() {
   const busy = useSignal(false)
   const pasteOpen = useSignal(false)
   const pasted = useSignal('')
   const pendingImport = useSignal<unknown>(null)
 
+  const previous = useSignal(readJson<ExportCheckpoint>(small, EXPORT_KEY))
+  const state = repo.sync.value.state
+  const seasons = Object.keys(repo.profile.value.seasons ?? {})
+    .sort()
+    .join(',')
+  const historyError = useSignal(false)
+  useEffect(() => {
+    if (state !== 'ok') return
+    let active = true
+    historyError.value = false
+    void repo.loadAllSeasons().catch(() => {
+      if (active) historyError.value = true
+    })
+    return () => {
+      active = false
+    }
+  }, [state, seasons, historyError])
+  const reminder = backupReminder(repo.matches.value.length, previous.value)
+  const rememberExport = (file: { exportedAt: number; matches: unknown[] }) => {
+    previous.value = { at: file.exportedAt, count: file.matches.length }
+    small.set(EXPORT_KEY, JSON.stringify(previous.value))
+  }
+  const reportExportError = (e: unknown) => {
+    notify({
+      text:
+        e instanceof Error && e.name === 'AbortError'
+          ? '共有を取り消しました'
+          : '保存できませんでした。もう一度お試しください',
+    })
+  }
   const exportJson = async () => {
     busy.value = true
     try {
       const file = await repo.exportData()
       const ok = await saveFile(`md-senseki-${today()}.json`, JSON.stringify(file))
+      if (ok) rememberExport(file)
       notify({
         text: ok ? `${file.matches.length} 戦を書き出しました` : '保存できませんでした。もう一度お試しください',
       })
+    } catch (e) {
+      reportExportError(e)
     } finally {
       busy.value = false
     }
@@ -388,7 +447,10 @@ function Backup() {
         ]),
       ]
       const ok = await saveFile(`md-senseki-${today()}.csv`, csv(rows))
+      if (ok) rememberExport(file)
       notify({ text: ok ? 'CSV を書き出しました' : '保存できませんでした。もう一度お試しください' })
+    } catch (e) {
+      reportExportError(e)
     } finally {
       busy.value = false
     }
@@ -414,6 +476,8 @@ function Backup() {
   return (
     <section class="card">
       <h2 class="card-title">書き出しと読み込み</h2>
+      {reminder && <p class="banner banner-warn">{reminder}</p>}
+      {historyError.value && <p class="hint">過去シーズンの一部を読み込めませんでした。</p>}
       <p class="hint">
         {isArtifact()
           ? '記録は Claude のアーティファクトに保存され、同じアカウントの端末で共有されます。アーティファクトを削除すると記録も消えるため、ときどき書き出しておくと安心です。'
@@ -527,6 +591,12 @@ function Diagnostics() {
           <dt>保存先</dt>
           <dd>{KIND_LABEL[sync.kind]}</dd>
         </div>
+        {__PWA__ && !isArtifact() && (
+          <div>
+            <dt>保存の保護</dt>
+            <dd>{storageProtection.value === null ? '不明' : storageProtection.value ? '有効' : '無効'}</dd>
+          </div>
+        )}
         <div>
           <dt>状態</dt>
           <dd>{STATE_LABEL[sync.state]}</dd>
@@ -591,6 +661,7 @@ export function PrefsScreen() {
       <RankSection />
       <Input />
       <DeckTypes />
+      {__PWA__ && !isArtifact() && <InstallHint />}
       <Backup />
       <Diagnostics />
       <section class="card">

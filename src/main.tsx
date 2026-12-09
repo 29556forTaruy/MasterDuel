@@ -1,10 +1,11 @@
 import { render } from 'preact'
 import './styles/base.css'
+import { registerPwa } from './pwa'
 import { ClaudeDocStore, type DbLike } from './store/claudeDb'
 import { memoryStore } from './store/docstore'
 import { openIdbStore, requestPersistence } from './store/idb'
 import { App } from './ui/App'
-import { claudeApi, repo } from './ui/app'
+import { claudeApi, repo, storageProtection } from './ui/app'
 
 async function connect(): Promise<void> {
   const api = claudeApi()
@@ -19,7 +20,7 @@ async function connect(): Promise<void> {
   const store = await openIdbStore()
   if (store) {
     repo.attach(store)
-    void requestPersistence()
+    storageProtection.value = await requestPersistence()
   } else {
     repo.attach(memoryStore())
   }
@@ -33,3 +34,8 @@ connect().catch(() => repo.setUnavailable('データベースに接続できま�
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') repo.flush()
 })
+
+if (__PWA__)
+  void registerPwa().catch(() => {
+    // 登録が使えない環境でも、通常のブラウザ版として動かす。
+  })
