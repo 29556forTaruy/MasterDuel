@@ -5,6 +5,7 @@ import { type Match, type MatchupNote, MODE_LABEL } from '../../domain/types'
 import { type MatchupRow, matchupTable } from '../../stats/matchup'
 import { decisive, emptyTally, wilsonOf, winRate } from '../../stats/winrate'
 import { deckName, deckTypes, oppName, pct, repo, searchDeckTypes } from '../app'
+import { CautionField } from '../components/CautionField'
 import { RateBar, range, record } from '../components/RateBar'
 
 const NOTE_FIELDS = {
@@ -40,25 +41,37 @@ function NoteEditor({ id }: { id: string }) {
     }
   }, [save])
 
+  const change = (key: NoteKey, value: string) => {
+    edits.value = { ...edits.peek(), [key]: value }
+    clearTimeout(timer.current)
+    timer.current = setTimeout(save, 800)
+  }
   return (
     <section class="card">
       <h3 class="card-title">対面メモ</h3>
-      {noteKeys.map((key) => (
-        <label class="field" key={key}>
-          <span class="field-label">{NOTE_FIELDS[key]}</span>
-          <textarea
-            class="input"
-            rows={2}
+      {noteKeys.map((key) =>
+        key === 'caution' ? (
+          <CautionField
+            key={key}
             value={edits.value[key] ?? stored?.[key] ?? ''}
-            onInput={(e) => {
-              edits.value = { ...edits.peek(), [key]: e.currentTarget.value }
-              clearTimeout(timer.current)
-              timer.current = setTimeout(save, 800)
-            }}
-            onBlur={save}
+            change={(s) => change(key, s)}
+            save={save}
           />
-        </label>
-      ))}
+        ) : (
+          <label class="field" key={key}>
+            <span class="field-label">{NOTE_FIELDS[key]}</span>
+            <textarea
+              class="input"
+              rows={2}
+              value={edits.value[key] ?? stored?.[key] ?? ''}
+              onInput={(e) => {
+                change(key, e.currentTarget.value)
+              }}
+              onBlur={save}
+            />
+          </label>
+        ),
+      )}
     </section>
   )
 }

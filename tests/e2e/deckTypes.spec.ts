@@ -1,0 +1,30 @@
+import { expect, test } from '@playwright/test'
+
+test('相手デッキをまとめて追加し、改名した相手の過去の記録を別名で検索できる', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('保存済み')).toBeVisible()
+  await page.getByRole('button', { name: '天盃龍', exact: true }).click()
+  await page.getByRole('button', { name: '勝ち', exact: true }).click()
+  const nav = page.getByRole('navigation')
+  await nav.getByRole('button', { name: '設定' }).click()
+  await page.getByText('まとめて追加', { exact: true }).click()
+  await page.getByLabel('まとめて追加する相手デッキ').fill('新しい対面,あたらしいたいめん,追加用別名\n追加用別名\nＳＥ')
+  await page.getByRole('button', { name: '一覧に追加' }).click()
+  await expect(page.locator('.toast')).toContainText('1 件追加しました（2 件をスキップ）')
+
+  await page.getByText('名前・別名を編集／一覧から隠す・戻す').click()
+  await page.getByRole('button', { name: '天盃龍を編集', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '相手デッキの編集' })
+  await dialog.getByLabel('デッキ名').fill('改名した対面')
+  await dialog.getByLabel('別名（1 行に 1 つ）').fill('試験用別名')
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(page.getByText('保存済み')).toBeVisible()
+  await page.reload()
+
+  await nav.getByRole('button', { name: '対面' }).click()
+  await page.getByLabel('相手デッキを検索').fill('試験用別名')
+  const opponent = page.getByRole('button', { name: /改名した対面/ })
+  await expect(opponent).toContainText('1 戦')
+  await opponent.click()
+  await expect(page.locator('.recent')).toContainText('勝ち')
+})

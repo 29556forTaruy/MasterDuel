@@ -1,6 +1,7 @@
 import { computed, signal } from '@preact/signals'
 import { SEED_DECK_TYPES } from '../data/deckTypes.seed'
 import { DEFAULT_TAGS } from '../data/tags'
+import { normalize } from '../domain/normalize'
 import { DEFAULT_RANK_RULES } from '../domain/rank'
 import type { Coin, DeckType, Mode, RankRules, TagDef, Turn } from '../domain/types'
 import { browserSmallStore, readJson } from '../store/local'
@@ -58,23 +59,16 @@ export function notify(next: Toast, ms = 6000): void {
 
 // ───────── 相手デッキ ─────────
 
-/** 検索用に文字をそろえる（カタカナ → ひらがな、小文字、記号と空白を除く） */
-export function normalize(text: string): string {
-  return text
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60))
-    .replace(/[\s・\-ー_.@＠]/g, '')
-}
+export { normalize }
 
-export const deckTypes = computed<DeckType[]>(() => {
+/** 非表示にした相手デッキも含む。過去の表示名と重複の検査に使う。 */
+export const allDeckTypes = computed<DeckType[]>(() => {
   const overrides = repo.deckTypes.value
   const list: DeckType[] = []
   const seen = new Set<string>()
   for (const seed of SEED_DECK_TYPES) {
     seen.add(seed.id)
     const o = overrides[seed.id]
-    if (o?.hidden) continue
     list.push({
       ...seed,
       name: o?.name || seed.name,
@@ -83,21 +77,15 @@ export const deckTypes = computed<DeckType[]>(() => {
     })
   }
   for (const [id, o] of Object.entries(overrides)) {
-    if (seen.has(id) || !o.custom || o.hidden || !o.name) continue
+    if (seen.has(id) || !o.custom || !o.name) continue
     list.push({ id, name: o.name, kana: o.kana ?? '', aliases: o.aliases ?? [] })
   }
   return list
 })
 
-const deckTypeIndex = computed(() => {
-  const map = new Map<string, DeckType>()
-  for (const seed of SEED_DECK_TYPES) map.set(seed.id, seed)
-  for (const [id, o] of Object.entries(repo.deckTypes.value)) {
-    const base = map.get(id)
-    if (o.name) map.set(id, { id, name: o.name, kana: o.kana ?? base?.kana ?? '', aliases: o.aliases ?? [] })
-  }
-  return map
-})
+export const deckTypes = computed(() => allDeckTypes.value.filter((d) => !repo.deckTypes.value[d.id]?.hidden))
+
+const deckTypeIndex = computed(() => new Map(allDeckTypes.value.map((d) => [d.id, d])))
 
 export function oppName(id: string | null): string {
   if (id === null) return '不明'

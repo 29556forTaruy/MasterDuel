@@ -317,3 +317,33 @@ describe('Repo（端末内保存）', () => {
     await expect(b.importData({ app: 'other' })).rejects.toThrow()
   })
 })
+
+describe('デッキリストの保存', () => {
+  it('全行を置換して書き出し、別端末へ復元する。旧形式でリストが省略されても保持する', async () => {
+    const a = new Repo(memorySmallStore(), clock())
+    a.attach(memoryStore())
+    const deck = { id: '自分のデッキ', name: '試験', createdAt: 1 }
+    a.saveDeck({
+      ...deck,
+      list: [
+        { name: '見本の札', n: 2 },
+        { name: '別の札', n: 1 },
+      ],
+    })
+    a.saveDeck({ ...deck, list: [{ name: '見本の札', n: 3 }] })
+    await settle()
+    const file = await a.exportData()
+    const b = new Repo(memorySmallStore(), clock())
+    b.attach(memoryStore())
+    await settle()
+    await b.importData(file)
+    await settle()
+    expect(b.decks.value[0]?.list).toEqual([{ name: '見本の札', n: 3 }])
+    await b.importData({ ...file, decks: [{ ...deck, name: '旧形式の名前変更', u: T0 + 100_000 }] })
+    await settle()
+    expect(b.decks.value[0]).toMatchObject({ name: '旧形式の名前変更', list: [{ name: '見本の札', n: 3 }] })
+    await expect(b.importData({ ...file, decks: [{ ...deck, list: [{ name: '札', n: -1 }] }] })).rejects.toThrow(
+      'デッキリスト',
+    )
+  })
+})
