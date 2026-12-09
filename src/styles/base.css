@@ -818,7 +818,7 @@ details[open] {
     grid-template-columns: minmax(0, 1fr);
   }
   .matchup-list {
-    max-height: 180px;
+    max-height: max(300px, 46vh);
   }
 }
 
