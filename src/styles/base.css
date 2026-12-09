@@ -821,3 +821,11 @@ details[open] {
     max-height: 180px;
   }
 }
+
+@media (max-width: 560px) {
+  .tab {
+    min-width: 0;
+    padding-inline: 4px;
+    white-space: nowrap;
+  }
+}
