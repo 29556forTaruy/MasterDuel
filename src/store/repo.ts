@@ -2,7 +2,7 @@ import { signal } from '@preact/signals'
 import { newId } from '../domain/ids'
 import { applyResult, DEFAULT_RANK_RULES } from '../domain/rank'
 import { dayKey, seasonKey } from '../domain/season'
-import type { DeckTypeOverride, Match, Mode, MyDeck, Profile, RankRules, RankState } from '../domain/types'
+import type { DeckTypeOverride, Match, MatchupNote, Mode, MyDeck, Profile, RankRules, RankState } from '../domain/types'
 import { errorCode, isPermanent } from './claudeDb'
 import type { DocStore, StoreKind, Unsubscribe } from './docstore'
 import { readJson, type SmallStore } from './local'
@@ -10,7 +10,7 @@ import { clone, isPlainObject, type Json, mergeInto, stripUndefined } from './pa
 
 const OUTBOX_KEY = 'mdn:outbox'
 const LOADING_LIMIT_MS = 10_000
-const WATCHED_DOCS = ['profile', 'decks', 'decktypes'] as const
+const WATCHED_DOCS = ['profile', 'decks', 'decktypes', 'notes'] as const
 
 interface Op {
   path: string
@@ -71,6 +71,7 @@ export interface ExportFile {
   profile: Profile
   decks: MyDeck[]
   deckTypes: Record<string, DeckTypeOverride>
+  notes: Record<string, MatchupNote>
   matches: Match[]
 }
 
@@ -112,6 +113,29 @@ function matchRecord(m: Match): Json {
   })
 }
 
+const NOTE_FIELDS = ['stop', 'first', 'second', 'caution', 'free'] as const
+
+function isMatchupNote(value: unknown): value is MatchupNote {
+  return (
+    isPlainObject(value) &&
+    typeof value.u === 'number' &&
+    Number.isSafeInteger(value.u) &&
+    NOTE_FIELDS.every((field) => value[field] == null || typeof value[field] === 'string')
+  )
+}
+
+/** 空欄も明示して書き、マージ更新した時に古い文章が残らないようにする。 */
+function noteRecord(note: Omit<MatchupNote, 'u'>, u: number) {
+  return {
+    stop: note.stop || null,
+    first: note.first || null,
+    second: note.second || null,
+    caution: note.caution || null,
+    free: note.free || null,
+    u,
+  }
+}
+
 function isMatch(value: unknown): value is Match {
   return (
     isPlainObject(value) &&
@@ -141,6 +165,7 @@ export class Repo {
   readonly profile = signal<Profile>(DEFAULT_PROFILE)
   readonly decks = signal<MyDeck[]>([])
   readonly deckTypes = signal<Record<string, DeckTypeOverride>>({})
+  readonly notes = signal<Record<string, MatchupNote>>({})
   /** 読み込み済みシーズンの対戦（古い順、削除済みを除く） */
   readonly matches = signal<Match[]>([])
   readonly rank = signal<RankState | null>(null)
@@ -280,8 +305,8 @@ export class Repo {
 
   // ───────── 送信待ち ─────────
 
-  private stamp(): number {
-    this.lastStamp = Math.max(this.now(), this.lastStamp + 1)
+  private stamp(after = 0): number {
+    this.lastStamp = Math.max(this.now(), this.lastStamp + 1, after + 1)
     return this.lastStamp
   }
 
@@ -417,6 +442,9 @@ export class Repo {
     const typeItems = this.merged('decktypes').items
     this.deckTypes.value = isPlainObject(typeItems) ? (typeItems as Record<string, DeckTypeOverride>) : {}
 
+    const noteItems = this.merged('notes').items
+    this.notes.value = isPlainObject(noteItems) ? (noteItems as Record<string, MatchupNote>) : {}
+
     const byId = new Map<string, Match>()
     const take = (doc: Json | undefined) => {
       if (!isPlainObject(doc?.m)) return
@@ -549,6 +577,13 @@ export class Repo {
     this.enqueue('decktypes', { items: { [id]: record } })
   }
 
+  saveNote(deckTypeId: string, note: Omit<MatchupNote, 'u'>): void {
+    const current = this.notes.value[deckTypeId]
+    if (NOTE_FIELDS.every((field) => (current?.[field] || null) === (note[field] || null))) return
+    const record = noteRecord(note, this.stamp(current?.u))
+    this.enqueue('notes', { items: { [deckTypeId]: record } })
+  }
+
   // ───────── 書き出しと読み込み ─────────
 
   async exportData(): Promise<ExportFile> {
@@ -560,12 +595,13 @@ export class Repo {
       profile: this.profile.value,
       decks: this.decks.value,
       deckTypes: this.deckTypes.value,
+      notes: this.notes.value,
       matches: this.matches.value,
     }
   }
 
   /** 書き出しファイルを取り込む。id で突き合わせ、更新時刻が新しい方を残す。取り込んだ件数を返す */
-  async importData(raw: unknown): Promise<{ matches: number; decks: number; deckTypes: number }> {
+  async importData(raw: unknown): Promise<{ matches: number; decks: number; deckTypes: number; notes: number }> {
     if (!isPlainObject(raw) || raw.app !== 'md-senseki-note' || raw.schema !== 1) {
       throw new Error('このアプリの書き出しファイルではありません')
     }
@@ -578,7 +614,7 @@ export class Repo {
       const { seasons: _seasons, ...rest } = raw.profile
       this.enqueue('profile', stripUndefined({ ...rest, schema: 1 }))
     }
-    const count = { matches: 0, decks: 0, deckTypes: 0 }
+    const count = { matches: 0, decks: 0, deckTypes: 0, notes: 0 }
     const existing = new Map(this.matches.value.map((m) => [m.id, m]))
     for (const m of incoming) {
       const current = existing.get(m.id)
@@ -602,6 +638,17 @@ export class Repo {
         this.enqueue('decktypes', { items: { [id]: stripUndefined({ ...value }) } })
         count.deckTypes += 1
       }
+    }
+    if (isPlainObject(raw.notes)) {
+      const items: Json = {}
+      for (const [id, note] of Object.entries(raw.notes)) {
+        if (id === '__proto__' || !isMatchupNote(note)) continue
+        const current = this.notes.value[id]
+        if (current && current.u >= note.u) continue
+        items[id] = noteRecord(note, note.u)
+        count.notes += 1
+      }
+      if (count.notes > 0) this.enqueue('notes', { items })
     }
     return count
   }

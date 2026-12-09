@@ -761,3 +761,63 @@ details[open] {
   white-space: nowrap;
   cursor: pointer;
 }
+
+.matchup-reminders {
+  display: grid;
+  gap: 8px;
+}
+.matchup-reminders dt {
+  font-weight: 700;
+}
+.matchup-reminders dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.matchups-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 12px;
+}
+.matchup-list {
+  max-height: 62vh;
+  overflow-y: auto;
+}
+.matchup-pick {
+  display: grid;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.matchup-pick[aria-pressed="true"] {
+  background: var(--pressed);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.matchup-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.matchup-lesson {
+  white-space: pre-wrap;
+}
+.matchup-history {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+@media (max-width: 620px) {
+  .matchups-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .matchup-list {
+    max-height: 180px;
+  }
+}

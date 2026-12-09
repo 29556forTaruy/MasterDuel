@@ -170,6 +170,27 @@ describe('Repo（Claude 版データベース）', () => {
     expect(repo.rank.value).toMatchObject({ rank: 'platinum', tier: 5 })
   })
 
+  it('対面メモを別の端末から読める。変更がなければ書かず、欄を消すと空欄が反映される', async () => {
+    const db = new FakeDb()
+    const a = claudeRepo(db)
+    a.saveNote('tenpai', { stop: '展開前', first: '罠を残す' })
+    await settle()
+    const b = claudeRepo(db)
+    await settle()
+    expect(b.notes.value.tenpai).toEqual(a.notes.value.tenpai)
+    expect(db.data.get(`${ROOT}/notes`)?.items).toEqual(a.notes.value)
+    const writes = db.log.length
+    b.saveNote('tenpai', { stop: '展開前', first: '罠を残す' })
+    await settle()
+    expect(db.log).toHaveLength(writes)
+    const previous = a.notes.value.tenpai?.u ?? 0
+    b.saveNote('tenpai', { first: '罠を残す' })
+    await settle()
+    expect(a.notes.value.tenpai).toMatchObject({ first: '罠を残す', stop: null })
+    expect(a.notes.value.tenpai?.u).toBeGreaterThan(previous)
+    expect(b.sync.value.pending).toBe(0)
+  })
+
   it('デッキと設定を保存できる', async () => {
     const db = new FakeDb()
     const repo = claudeRepo(db)
@@ -219,6 +240,7 @@ describe('Repo（端末内保存）', () => {
     const a = new Repo(memorySmallStore(), clock())
     a.attach(memoryStore())
     a.saveDeck({ id: 'd1', name: 'デッキA', createdAt: 1 })
+    a.saveNote('tenpai', { stop: '最初の効果', free: '見直す' })
     a.addMatch(game('win'))
     a.addMatch(game('loss', { ts: jstToTs(2026, 11, 20, 21, 0) }))
     const removed = a.addMatch(game('win'))
@@ -230,13 +252,25 @@ describe('Repo（端末内保存）', () => {
     const b = new Repo(memorySmallStore(), clock())
     b.attach(memoryStore())
     await settle()
-    expect(await b.importData(file)).toMatchObject({ matches: 2, decks: 1 })
+    expect(await b.importData(file)).toMatchObject({ matches: 2, decks: 1, notes: 1 })
     await settle()
-    expect(await b.importData(file)).toMatchObject({ matches: 0, decks: 0 })
+    expect(await b.importData(file)).toMatchObject({ matches: 0, decks: 0, notes: 0 })
     await settle()
     await b.loadAllSeasons()
     expect(b.matches.value.map((m) => m.id)).toEqual(file.matches.map((m: { id: string }) => m.id))
     expect(b.decks.value).toHaveLength(1)
+    expect(b.notes.value).toEqual(a.notes.value)
+    const { notes: _notes, ...oldFile } = file
+    expect(await b.importData(oldFile)).toMatchObject({ notes: 0 })
+    expect(b.notes.value).toEqual(a.notes.value)
+    const future = T0 + 86_400_000
+    expect(await b.importData({ ...oldFile, notes: { tenpai: { stop: '次の効果', u: future } } })).toMatchObject({
+      notes: 1,
+    })
+    expect(b.notes.value.tenpai).toMatchObject({ stop: '次の効果', free: null, u: future })
+    expect(await b.importData(file)).toMatchObject({ notes: 0 })
+    b.saveNote('tenpai', { stop: '最後の効果' })
+    expect(b.notes.value.tenpai?.u).toBeGreaterThan(future)
     await expect(b.importData({ app: 'other' })).rejects.toThrow()
   })
 })

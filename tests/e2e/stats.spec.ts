@@ -32,7 +32,7 @@ test('過去の記録を読み込み、デッキを絞っても同じ環境で�
   await expect(page.getByText('先後標準化勝率', { exact: true })).toBeVisible()
   const tilt = page.locator('section').filter({ has: page.getByRole('heading', { name: '調子', exact: true }) })
   await expect(tilt.getByRole('table')).toHaveCount(3)
-  await page.getByLabel('使用デッキ', { exact: true }).selectOption('a')
+  await page.getByRole('combobox', { name: '使用デッキ', exact: true }).selectOption('a')
   await expect(tilt).toContainText('30 戦')
   await expect(tilt.getByRole('table')).toHaveCount(0)
   const comparison = page.locator('section').filter({ has: page.getByRole('heading', { name: 'デッキ比較' }) })

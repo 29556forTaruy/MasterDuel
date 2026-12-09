@@ -11,9 +11,9 @@ export const repo = new Repo(small)
 
 // ───────── 画面の切り替え ─────────
 
-export const ROUTES = ['log', 'stats', 'prefs'] as const
+export const ROUTES = ['log', 'stats', 'matchups', 'prefs'] as const
 export type Route = (typeof ROUTES)[number]
-export const ROUTE_LABEL: Record<Route, string> = { log: '記録', stats: '分析', prefs: '設定' }
+export const ROUTE_LABEL: Record<Route, string> = { log: '記録', stats: '分析', matchups: '対面', prefs: '設定' }
 
 function readRoute(): Route {
   const name = globalThis.location?.hash.replace(/^#/, '') ?? ''

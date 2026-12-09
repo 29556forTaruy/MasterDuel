@@ -1,5 +1,6 @@
 import { go, ROUTE_LABEL, ROUTES, repo, route, toast } from './app'
 import { LogScreen } from './screens/Log'
+import { MatchupsScreen } from './screens/Matchups'
 import { PrefsScreen } from './screens/Prefs'
 import { StatsScreen } from './screens/Stats'
 
@@ -77,6 +78,7 @@ export function App() {
       <main>
         {current === 'log' && <LogScreen />}
         {current === 'stats' && <StatsScreen />}
+        {current === 'matchups' && <MatchupsScreen />}
         {current === 'prefs' && <PrefsScreen />}
       </main>
       {t && (

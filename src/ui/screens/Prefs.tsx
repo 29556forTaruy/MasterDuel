@@ -396,7 +396,9 @@ function Backup() {
   const runImport = async (raw: unknown) => {
     try {
       const count = await repo.importData(raw)
-      notify({ text: `読み込みました（対戦 ${count.matches} 件、デッキ ${count.decks} 件）` })
+      notify({
+        text: `読み込みました（対戦 ${count.matches} 件、デッキ ${count.decks} 件、対面メモ ${count.notes} 件）`,
+      })
     } catch (e) {
       notify({ text: e instanceof Error ? e.message : '読み込めませんでした' })
     }
