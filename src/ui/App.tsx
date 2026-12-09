@@ -49,7 +49,7 @@ export function App() {
   const sync = repo.sync.value
   const t = toast.value
   return (
-    <div class="app">
+    <div class={current === 'log' ? 'app app-log' : 'app'}>
       <header class="top">
         <h1 class="brand">MD戦績ノート</h1>
         <nav class="tabs" aria-label="画面の切り替え">

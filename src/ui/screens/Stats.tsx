@@ -12,6 +12,7 @@ import { turnStats } from '../../stats/turn'
 import { decisive, gamesForHalfWidth, winRate } from '../../stats/winrate'
 import { activeDecks, MODES, oppName, pct, repo } from '../app'
 import { LineChart } from '../charts/LineChart'
+import { AiEntry } from '../components/AiEntry'
 import { RateBar, range, record } from '../components/RateBar'
 import { ConditionCard, DeckComparison } from './DeepStats'
 
@@ -404,6 +405,7 @@ export function StatsScreen() {
         </>
       )}
       <ConditionCard matches={matches} />
+      <AiEntry kind="reflection" />
       <DeckComparison matches={comparisonMatches} />
     </div>
   )
