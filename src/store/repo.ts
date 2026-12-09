@@ -90,6 +90,20 @@ export function satisfied(server: unknown, patch: unknown): boolean {
   return true
 }
 
+/** 別端末の欄編集で u が変わっても、送った各欄が反映されていれば確定できる。 */
+function noteChangesPresent(server: Json | undefined, patch: Json): boolean {
+  const items = server?.items
+  if (!isPlainObject(items) || !isPlainObject(patch.items)) return false
+  return Object.entries(patch.items).every(([id, changes]) => {
+    const stored = items[id]
+    return (
+      isPlainObject(stored) &&
+      isPlainObject(changes) &&
+      NOTE_FIELDS.every((field) => !(field in changes) || stored[field] === changes[field])
+    )
+  })
+}
+
 function matchRecord(m: Match): Json {
   return stripUndefined({
     id: m.id,
@@ -340,7 +354,11 @@ export class Repo {
   private settle(path: string, data: Json | undefined): void {
     const op = this.outbox.get(path)
     if (!op || op.sending) return
-    if (satisfied(data, op.patch)) {
+    const present =
+      path === 'notes'
+        ? noteChangesPresent(data, op.patch) || (op.sentVer === op.ver && satisfied(data, op.patch))
+        : satisfied(data, op.patch)
+    if (present) {
       this.outbox.delete(path)
       this.persist()
     }
@@ -443,7 +461,13 @@ export class Repo {
     this.deckTypes.value = isPlainObject(typeItems) ? (typeItems as Record<string, DeckTypeOverride>) : {}
 
     const noteItems = this.merged('notes').items
-    this.notes.value = isPlainObject(noteItems) ? (noteItems as Record<string, MatchupNote>) : {}
+    const notes: Record<string, MatchupNote> = {}
+    if (isPlainObject(noteItems)) {
+      for (const [id, note] of Object.entries(noteItems)) {
+        if (id !== '__proto__' && isMatchupNote(note)) notes[id] = noteRecord(note, note.u)
+      }
+    }
+    this.notes.value = notes
 
     const byId = new Map<string, Match>()
     const take = (doc: Json | undefined) => {
@@ -577,11 +601,16 @@ export class Repo {
     this.enqueue('decktypes', { items: { [id]: record } })
   }
 
-  saveNote(deckTypeId: string, note: Omit<MatchupNote, 'u'>): void {
+  /** 編集された欄だけを送る。未読の欄や別の端末の同時編集を上書きしない。 */
+  saveNote(deckTypeId: string, changes: Omit<MatchupNote, 'u'>): void {
     const current = this.notes.value[deckTypeId]
-    if (NOTE_FIELDS.every((field) => (current?.[field] || null) === (note[field] || null))) return
-    const record = noteRecord(note, this.stamp(current?.u))
-    this.enqueue('notes', { items: { [deckTypeId]: record } })
+    const patch: Omit<MatchupNote, 'u'> = {}
+    for (const field of NOTE_FIELDS) {
+      const value = changes[field]
+      if (value !== undefined && (value || null) !== (current?.[field] || null)) patch[field] = value || null
+    }
+    if (Object.keys(patch).length === 0) return
+    this.enqueue('notes', { items: { [deckTypeId]: { ...patch, u: this.stamp(current?.u) } } })
   }
 
   // ───────── 書き出しと読み込み ─────────

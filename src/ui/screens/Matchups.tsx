@@ -26,12 +26,10 @@ function NoteEditor({ id }: { id: string }) {
   const save = useCallback(() => {
     clearTimeout(timer.current)
     const changes = edits.peek()
-    const current = repo.notes.peek()[id]
-    if (noteKeys.some((key) => changes[key] !== undefined && changes[key] !== (current?.[key] ?? ''))) {
-      // 入力中にほかの端末で更新された欄も、直近の値を残す。
-      repo.saveNote(id, { ...current, ...changes })
+    if (Object.keys(changes).length) {
+      repo.saveNote(id, changes)
+      edits.value = {}
     }
-    if (Object.keys(changes).length) edits.value = {}
   }, [id, edits])
 
   useLayoutEffect(() => {

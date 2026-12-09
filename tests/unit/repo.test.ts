@@ -178,17 +178,46 @@ describe('Repo（Claude 版データベース）', () => {
     const b = claudeRepo(db)
     await settle()
     expect(b.notes.value.tenpai).toEqual(a.notes.value.tenpai)
-    expect(db.data.get(`${ROOT}/notes`)?.items).toEqual(a.notes.value)
+    expect(db.data.get(`${ROOT}/notes`)?.items).toMatchObject({ tenpai: { stop: '展開前', first: '罠を残す' } })
     const writes = db.log.length
     b.saveNote('tenpai', { stop: '展開前', first: '罠を残す' })
     await settle()
     expect(db.log).toHaveLength(writes)
     const previous = a.notes.value.tenpai?.u ?? 0
-    b.saveNote('tenpai', { first: '罠を残す' })
+    b.saveNote('tenpai', { stop: '' })
     await settle()
     expect(a.notes.value.tenpai).toMatchObject({ first: '罠を残す', stop: null })
     expect(a.notes.value.tenpai?.u).toBeGreaterThan(previous)
     expect(b.sync.value.pending).toBe(0)
+  })
+
+  it('既存のメモを読み終える前に入力しても、別の欄にある記録を残す', async () => {
+    const db = new FakeDb()
+    const a = claudeRepo(db)
+    a.saveNote('tenpai', { stop: '展開前' })
+    await settle()
+    const b = claudeRepo(db)
+    expect(b.notes.value.tenpai).toBeUndefined()
+    b.saveNote('tenpai', { first: '罠を残す' })
+    await settle()
+    expect(a.notes.value.tenpai).toMatchObject({ stop: '展開前', first: '罠を残す' })
+    expect(b.notes.value.tenpai).toEqual(a.notes.value.tenpai)
+    expect(b.sync.value.pending).toBe(0)
+  })
+
+  it('同じ対面で 2 台が別の欄を同時に編集しても両方の変更が残る', async () => {
+    const db = new FakeDb()
+    const a = claudeRepo(db)
+    a.saveNote('tenpai', { stop: '展開前', free: '見直す' })
+    await settle()
+    const b = claudeRepo(db)
+    await settle()
+    a.saveNote('tenpai', { free: null })
+    b.saveNote('tenpai', { stop: '効果発動時' })
+    await settle()
+    expect(a.notes.value.tenpai).toMatchObject({ stop: '効果発動時', free: null })
+    expect(b.notes.value.tenpai).toEqual(a.notes.value.tenpai)
+    expect(a.sync.value.pending + b.sync.value.pending).toBe(0)
   })
 
   it('デッキと設定を保存できる', async () => {
