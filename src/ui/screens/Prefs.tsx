@@ -20,6 +20,7 @@ import {
   storageProtection,
 } from '../app'
 import { backupReminder, type ExportCheckpoint, isIosSafariTab } from '../backup'
+import { AiEntry } from '../components/AiEntry'
 import { DeckListEditor } from '../components/DeckListEditor'
 import { Confirm, Dialog } from '../components/Dialog'
 
@@ -802,6 +803,7 @@ export function PrefsScreen() {
       <RankSection />
       <Input />
       <DeckTypes />
+      <AiEntry kind="image" />
       {__PWA__ && !isArtifact() && <InstallHint />}
       <Backup />
       <Diagnostics />

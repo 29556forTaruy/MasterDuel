@@ -1,7 +1,6 @@
 import { computed, signal } from '@preact/signals'
 import { SEED_DECK_TYPES } from '../data/deckTypes.seed'
 import { DEFAULT_TAGS } from '../data/tags'
-import { normalize } from '../domain/normalize'
 import { DEFAULT_RANK_RULES } from '../domain/rank'
 import type { Coin, DeckType, Mode, RankRules, TagDef, Turn } from '../domain/types'
 import { browserSmallStore, readJson } from '../store/local'
@@ -45,7 +44,7 @@ export function go(next: Route): void {
 
 export interface Toast {
   text: string
-  action?: { label: string; run: () => void }
+  action?: { label: string; run: () => void; kind?: 'undo-record' }
 }
 export const toast = signal<Toast | null>(null)
 let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -59,7 +58,8 @@ export function notify(next: Toast, ms = 6000): void {
 
 // ───────── 相手デッキ ─────────
 
-export { normalize }
+export { searchDeckTypes } from '../domain/deckSearch'
+export { normalize } from '../domain/normalize'
 
 /** 非表示にした相手デッキも含む。過去の表示名と重複の検査に使う。 */
 export const allDeckTypes = computed<DeckType[]>(() => {
@@ -104,18 +104,6 @@ export const deckTypesByFrequency = computed<DeckType[]>(() => {
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .map((x) => x.d)
 })
-
-export function searchDeckTypes(list: DeckType[], query: string): DeckType[] {
-  const q = normalize(query)
-  if (!q) return list
-  const scored: { d: DeckType; rank: number }[] = []
-  for (const d of list) {
-    const keys = [d.name, d.kana, d.id, ...(d.aliases ?? [])].map(normalize)
-    if (keys.some((k) => k.startsWith(q))) scored.push({ d, rank: 0 })
-    else if (keys.some((k) => k.includes(q))) scored.push({ d, rank: 1 })
-  }
-  return scored.sort((a, b) => a.rank - b.rank).map((x) => x.d)
-}
 
 // ───────── 設定から導く値 ─────────
 

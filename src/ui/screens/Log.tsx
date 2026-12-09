@@ -1,4 +1,5 @@
 import { useSignal } from '@preact/signals'
+import { useLayoutEffect, useRef } from 'preact/hooks'
 import { applyResult, rankLabel } from '../../domain/rank'
 import { formatClock, formatTime, seasonKey, seasonLabel } from '../../domain/season'
 import { currentSession } from '../../domain/session'
@@ -23,6 +24,7 @@ import {
   searchDeckTypes,
   setDraft,
   tagDefs,
+  toast,
 } from '../app'
 import { Dialog } from '../components/Dialog'
 
@@ -61,7 +63,11 @@ function Toggle<T extends string>(props: {
   )
 }
 
-function OppPicker(props: { value: string | null | undefined; onPick: (id: string | null | undefined) => void }) {
+function OppPicker(props: {
+  shortcuts?: boolean
+  value: string | null | undefined
+  onPick: (id: string | null | undefined) => void
+}) {
   const query = useSignal('')
   const expanded = useSignal(false)
   const all = deckTypesByFrequency.value
@@ -82,26 +88,32 @@ function OppPicker(props: { value: string | null | undefined; onPick: (id: strin
           query.value = e.currentTarget.value
         }}
       />
-      <div class="chips">
-        {showSelected && (
-          <button type="button" class="chip" aria-pressed="true" onClick={() => props.onPick(undefined)}>
-            {oppName(selected)}
-          </button>
-        )}
-        {list.map((d) => (
+      <div class={props.shortcuts && !searching ? 'chips frequent-opponents' : 'chips'}>
+        {list.map((d, i) => (
           <button
             type="button"
             key={d.id}
-            class="chip"
+            class="chip opponent-option"
+            data-opponent-key={props.shortcuts && i < 9 ? i + 1 : undefined}
             aria-pressed={selected === d.id}
             onClick={() => {
               props.onPick(selected === d.id ? undefined : d.id)
               query.value = ''
             }}
           >
+            {props.shortcuts && i < 9 && (
+              <span class="chip-key" aria-hidden="true">
+                {i + 1}
+              </span>
+            )}
             {d.name}
           </button>
         ))}
+        {showSelected && (
+          <button type="button" class="chip" aria-pressed="true" onClick={() => props.onPick(undefined)}>
+            {oppName(selected)}
+          </button>
+        )}
         <button
           type="button"
           class="chip chip-quiet"
@@ -113,7 +125,7 @@ function OppPicker(props: { value: string | null | undefined; onPick: (id: strin
         {!searching && (
           <button
             type="button"
-            class="chip chip-quiet"
+            class="chip chip-quiet expand-opponents"
             onClick={() => {
               expanded.value = !expanded.value
             }}
@@ -347,6 +359,8 @@ function RecentList(props: { onEdit: (m: Match) => void }) {
 
 export function LogScreen() {
   const editing = useSignal<Match | null>(null)
+  const help = useSignal(false)
+  const screen = useRef<HTMLDivElement>(null)
   const showDetails = useSignal(false)
   const profile = repo.profile.value
   const d = draft.value
@@ -393,11 +407,79 @@ export function LogScreen() {
       if (event === 'promote') text = `昇格：${rankLabel(next, rankRules.value)}。${text}`
       if (event === 'demote') text = `降格：${rankLabel(next, rankRules.value)}。${text}`
     }
-    notify({ text, action: { label: '取り消す', run: () => repo.deleteMatch(match.id) } })
+    notify({ text, action: { kind: 'undo-record', label: '取り消す', run: () => repo.deleteMatch(match.id) } })
   }
 
+  useLayoutEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey
+      )
+        return
+      if (document.querySelector('[aria-modal="true"]')) return
+      const target = document.activeElement
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))
+      )
+        return
+
+      const key = event.key.toLowerCase()
+      if (/^[1-9]$/.test(key)) {
+        const chip = screen.current?.querySelector<HTMLButtonElement>(`[data-opponent-key="${key}"]`)
+        if (!chip?.getClientRects().length) return
+        if (chip.getAttribute('aria-pressed') !== 'true') chip.click()
+      } else {
+        switch (key) {
+          case 'h':
+            pickCoin('heads')
+            break
+          case 't':
+            pickCoin('tails')
+            break
+          case 'f':
+            setDraft({ turn: 'first' })
+            break
+          case 's':
+            setDraft({ turn: 'second' })
+            break
+          case '/':
+            screen.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
+            break
+          case 'w':
+            commit('win')
+            break
+          case 'l':
+            commit('loss')
+            break
+          case 'z': {
+            const action = toast.peek()?.action
+            if (action?.kind !== 'undo-record') return
+            action.run()
+            toast.value = null
+            break
+          }
+          case '?':
+            help.value = true
+            break
+          default:
+            return
+        }
+      }
+      event.preventDefault()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  })
+
   return (
-    <div class="screen">
+    <div class="screen" ref={screen}>
       <section class="card">
         <div class="row">
           <label class="field grow">
@@ -472,7 +554,7 @@ export function LogScreen() {
             onPick={(turn) => setDraft({ turn })}
           />
         </div>
-        <OppPicker value={d.opp} onPick={(opp) => setDraft({ opp })} />
+        <OppPicker shortcuts value={d.opp} onPick={(opp) => setDraft({ opp })} />
         {typeof d.opp === 'string' && <MatchupPanel opp={d.opp} deck={profile.activeDeck} turn={d.turn} />}
 
         {scoreLabel && (
@@ -558,6 +640,49 @@ export function LogScreen() {
         />
       </section>
 
+      <button
+        type="button"
+        class="link"
+        onClick={() => {
+          help.value = true
+        }}
+      >
+        キーボード操作（?）
+      </button>
+      {help.value && (
+        <Dialog
+          title="キーボード操作"
+          onClose={() => {
+            help.value = false
+          }}
+        >
+          <dl class="kv kv-wide">
+            {[
+              ['H / T', 'コインを表 / 裏にする'],
+              ['F / S', '先攻 / 後攻にする'],
+              ['1〜9', '表示順で相手デッキを選ぶ'],
+              ['/', '相手デッキを検索する'],
+              ['W / L', '勝ち / 負けを記録する'],
+              ['Z', 'お知らせの表示中に記録を取り消す'],
+              ['?', 'この一覧を開く'],
+            ].map(([keys, label]) => (
+              <div key={keys}>
+                <dt>{keys}</dt>
+                <dd>{label}</dd>
+              </div>
+            ))}
+          </dl>
+          <button
+            type="button"
+            class="btn"
+            onClick={() => {
+              help.value = false
+            }}
+          >
+            閉じる
+          </button>
+        </Dialog>
+      )}
       {editing.value && (
         <EditDialog
           key={editing.value.id}

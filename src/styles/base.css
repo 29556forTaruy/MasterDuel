@@ -709,7 +709,7 @@ details[open] {
 .dialog-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: 40;
   display: grid;
   place-items: center;
   padding: 12px;
@@ -827,5 +827,83 @@ details[open] {
     min-width: 0;
     padding-inline: 4px;
     white-space: nowrap;
+  }
+}
+
+.chip-key {
+  display: none;
+}
+@media (min-width: 561px) {
+  .chip-key {
+    display: inline;
+    margin-right: 0.45em;
+    font-size: 0.7rem;
+    color: var(--text-2);
+  }
+}
+
+/* 記録画面だけを小窓用に詰め、選べる相手や履歴の件数も同じ条件で切り替える。 */
+@media (max-width: 340px), (max-height: 420px) {
+  .app-log {
+    padding: 0 6px 56px;
+  }
+  .app-log .top {
+    gap: 2px;
+    padding: 3px 0;
+  }
+  .app-log .brand {
+    font-size: 0.75rem;
+  }
+  .app-log .tabs {
+    flex-shrink: 0;
+    position: static;
+    gap: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .app-log .tab {
+    flex: none;
+    min-height: 36px;
+    padding: 0 3px;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+  .app-log .sync {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.65rem;
+  }
+  .app-log .card,
+  .app-log .screen,
+  .app-log .row,
+  .app-log .chips {
+    gap: 6px;
+  }
+  .app-log .card {
+    padding: 8px;
+  }
+  .app-log .seg-item {
+    min-width: 48px;
+    min-height: 36px;
+  }
+  .app-log .chip {
+    min-height: 36px;
+    padding: 0 9px;
+  }
+  .app-log .btn-result,
+  .app-log .btn-draw {
+    min-height: 44px;
+    padding: 0 8px;
+  }
+  .frequent-opponents .opponent-option:nth-child(n + 7):not([aria-pressed="true"]),
+  .frequent-opponents .opponent-option:nth-child(n + 7) .chip-key,
+  .frequent-opponents .expand-opponents,
+  .app-log .recent li:nth-child(n + 4) {
+    display: none;
+  }
+  .app-log .toast {
+    bottom: 8px;
   }
 }
