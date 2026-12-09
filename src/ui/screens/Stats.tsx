@@ -8,12 +8,13 @@ import { environment } from '../../stats/meta'
 import { coinDeltaTable, scoreSeries, scoreStats } from '../../stats/rating'
 import { summarize } from '../../stats/summary'
 import { trend } from '../../stats/trend'
-import { decisive, gamesForHalfWidth, type Interval, type Tally, winRate } from '../../stats/winrate'
+import { turnStats } from '../../stats/turn'
+import { decisive, gamesForHalfWidth, winRate } from '../../stats/winrate'
 import { activeDecks, MODES, oppName, pct, repo } from '../app'
 import { LineChart } from '../charts/LineChart'
+import { RateBar, range, record } from '../components/RateBar'
+import { ConditionCard, DeckComparison } from './DeepStats'
 
-const record = (t: Tally): string => `${t.w}勝${t.l}敗${t.d ? `${t.d}分` : ''}`
-const range = (ci: Interval | null): string => (ci ? `${(ci.lo * 100).toFixed(0)}〜${(ci.hi * 100).toFixed(0)}%` : '—')
 const signed = (v: number | null, digits = 0): string =>
   v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v).toFixed(digits)}`
 
@@ -24,24 +25,6 @@ function Tile(props: { label: string; value: string; sub?: string; dim?: boolean
       <span class="tile-value">{props.value}</span>
       {props.sub && <span class="tile-sub">{props.sub}</span>}
     </div>
-  )
-}
-
-/** 勝率と 95% 区間を横棒で示す */
-function RateBar(props: { rate: number | null; ci: Interval | null; n: number }) {
-  if (props.rate === null || !props.ci) return <span class="dim">—</span>
-  return (
-    <span class={props.n < 10 ? 'ratebar dim' : 'ratebar'}>
-      <span class="ratebar-track" aria-hidden="true">
-        <span class="ratebar-mid" />
-        <span
-          class="ratebar-ci"
-          style={{ left: `${props.ci.lo * 100}%`, width: `${(props.ci.hi - props.ci.lo) * 100}%` }}
-        />
-        <span class="ratebar-dot" style={{ left: `${props.rate * 100}%` }} />
-      </span>
-      <span class="ratebar-text">{pct(props.rate, 0)}</span>
-    </span>
   )
 }
 
@@ -262,6 +245,8 @@ export function StatsScreen() {
 
   const matches = applyFilter(repo.matches.value, f, now)
   const s = summarize(matches)
+  const comparisonMatches = f.deck === 'all' ? matches : applyFilter(repo.matches.value, { ...f, deck: 'all' }, now)
+  const turn = turnStats(s)
   const table = matchupTable(matches)
   const points = trend(matches)
   const rolling = points.filter((p) => p.rolling !== null)
@@ -341,9 +326,16 @@ export function StatsScreen() {
                 dim={decisive(s.second) < 10}
               />
               <Tile
+                label="先後標準化勝率"
+                value={pct(turn.standardized)}
+                sub={`先攻 ${decisive(s.first)} 戦・後攻 ${decisive(s.second)} 戦　${turn.contribution === null ? '先攻・後攻それぞれの勝敗が必要です' : `コイン運の影響 ${signed(turn.contribution * 100, 1)} ポイント`}`}
+                dim={decisive(s.first) < 10 || decisive(s.second) < 10}
+              />
+              <Tile
                 label="コインが表の割合"
                 value={coinN ? pct(s.heads / coinN) : '—'}
-                sub={coinN ? `表 ${s.heads}・裏 ${s.tails}` : undefined}
+                sub={coinN ? `表 ${s.heads}・裏 ${s.tails}（${coinN} 戦）` : undefined}
+                dim={coinN < 10}
               />
               <Tile
                 label="先攻になった割合"
@@ -356,6 +348,14 @@ export function StatsScreen() {
                 sub={`最長 ${s.bestWinStreak} 連勝・${s.worstLossStreak} 連敗`}
               />
             </div>
+            {turn.coinP !== null && (
+              <p class="hint">
+                コインの表裏の偏りは
+                {turn.coinP >= 0.05
+                  ? '偶然の範囲です。'
+                  : `大きめです（${turn.coinP < 0.001 ? 'p < 0.001' : `p = ${turn.coinP.toFixed(3)}`}）。`}
+              </p>
+            )}
             {need !== null && (
               <p class="hint">
                 勝率の区間は対戦数が増えるほど狭くなります。±5 ポイントの精度で知るには約 {need} 戦が必要です（現在{' '}
@@ -403,6 +403,8 @@ export function StatsScreen() {
           )}
         </>
       )}
+      <ConditionCard matches={matches} />
+      <DeckComparison matches={comparisonMatches} />
     </div>
   )
 }

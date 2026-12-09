@@ -100,3 +100,54 @@ test('日本語は日本語フォントで描画される', async ({ page }) => 
     )
   }
 })
+
+test('対面メモを保存し、記録中は選んだ順番の方針を表示する', async ({ page }) => {
+  await page.goto('/#matchups')
+  await expect(page.getByText('保存済み')).toBeVisible()
+  await page.getByLabel('相手デッキを検索').fill('てんぱい')
+  await page.getByRole('button', { name: /天盃龍/ }).click()
+  await page.getByLabel('止めどころ').fill('展開の起点を確認')
+  await page.getByLabel('先攻時の方針').fill('妨害を残す')
+  await page.getByLabel('後攻時の方針').fill('伏せ札を確認')
+  await tab(page, '記録').click()
+  await page.getByRole('button', { name: '天盃龍', exact: true }).click()
+  const panel = page.getByRole('region', { name: '対面情報' })
+  await expect(panel).toContainText('展開の起点を確認')
+  await page.getByRole('button', { name: '先攻', exact: true }).click()
+  await expect(panel).toContainText('妨害を残す')
+  await expect(panel).not.toContainText('伏せ札を確認')
+  await page.getByRole('button', { name: '後攻', exact: true }).click()
+  await page.reload()
+  await expect(panel).toContainText('伏せ札を確認')
+  await expect(panel).not.toContainText('妨害を残す')
+})
+
+test('5 画面と数理ツールが画面幅に収まり、既定の初手確率が出る', async ({ page }) => {
+  await page.goto('/')
+  const tabs = page.getByRole('navigation').getByRole('button')
+  await expect(tabs).toHaveText(['記録', '分析', '対面', 'ツール', '設定'])
+  for (const name of ['記録', '分析', '対面', 'ツール', '設定']) {
+    await tab(page, name).click()
+    await noOverflow(page)
+    if (name === 'ツール') {
+      await expect(page.locator('.tile-value').filter({ hasText: '33.76%' })).toBeVisible()
+      await page.getByRole('button', { name: '到達見通し', exact: true }).click()
+      await expect(page.getByRole('heading', { name: '到達見通し', exact: true })).toBeVisible()
+      await noOverflow(page)
+    }
+  }
+})
+
+test('到達見通しは目標と残り試合数の変更を反映する', async ({ page }) => {
+  await page.goto('/#tools')
+  await page.getByRole('button', { name: '到達見通し', exact: true }).click()
+  await page.getByRole('combobox', { name: '目標のランク', exact: true }).selectOption('gold')
+  await page.getByRole('combobox', { name: '目標の Tier', exact: true }).selectOption('4')
+  await page.getByLabel('想定勝率（%）').fill('100')
+  const result = page.locator('section').filter({ has: page.getByRole('heading', { name: '到達見通し' }) })
+  await expect(result.locator('.tile-value')).toHaveText(['100.0%', '4.0 戦'])
+  await page.getByLabel('1 日の試合数').fill('0')
+  await expect(result.locator('.tile-value')).toHaveText(['0.0%', '4.0 戦'])
+  await tab(page, '記録').click()
+  await expect(page.getByText('ゴールド 5・あと 4 勝で昇格')).toHaveCount(0)
+})

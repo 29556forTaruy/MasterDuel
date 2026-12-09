@@ -128,9 +128,15 @@ function OppPicker(props: { value: string | null | undefined; onPick: (id: strin
 }
 
 /** 選んだ相手デッキに対する自分の成績と、過去の反省 */
-function MatchupPanel(props: { opp: string; deck: string | null }) {
+function MatchupPanel(props: { opp: string; deck: string | null; turn: Turn | null }) {
   const mine = repo.matches.value.filter((m) => m.opp === props.opp && (!props.deck || m.deck === props.deck))
   const row = matchupOf(mine, props.opp)
+  const note = repo.notes.value[props.opp]
+  const reminders = [
+    { label: '止めどころ', text: note?.stop },
+    { label: props.turn === 'first' ? '先攻時の方針' : '後攻時の方針', text: props.turn && note?.[props.turn] },
+    { label: '警戒するカード', text: note?.caution },
+  ].filter(({ text }) => text)
   const lessons = mine
     .filter((m) => m.lesson)
     .slice(-3)
@@ -161,6 +167,16 @@ function MatchupPanel(props: { opp: string; deck: string | null }) {
         </dl>
       ) : (
         <p class="hint">この対面の記録はまだありません。</p>
+      )}
+      {reminders.length > 0 && (
+        <dl class="matchup-reminders">
+          {reminders.map(({ label, text }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{text}</dd>
+            </div>
+          ))}
+        </dl>
       )}
       {lessons.length > 0 && (
         <ul class="lessons">
@@ -457,7 +473,7 @@ export function LogScreen() {
           />
         </div>
         <OppPicker value={d.opp} onPick={(opp) => setDraft({ opp })} />
-        {typeof d.opp === 'string' && <MatchupPanel opp={d.opp} deck={profile.activeDeck} />}
+        {typeof d.opp === 'string' && <MatchupPanel opp={d.opp} deck={profile.activeDeck} turn={d.turn} />}
 
         {scoreLabel && (
           <label class="field">

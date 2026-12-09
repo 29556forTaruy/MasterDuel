@@ -1,7 +1,9 @@
 import { go, ROUTE_LABEL, ROUTES, repo, route, toast } from './app'
 import { LogScreen } from './screens/Log'
+import { MatchupsScreen } from './screens/Matchups'
 import { PrefsScreen } from './screens/Prefs'
 import { StatsScreen } from './screens/Stats'
+import { ToolsScreen } from './screens/Tools'
 
 function Banner() {
   const sync = repo.sync.value
@@ -77,6 +79,8 @@ export function App() {
       <main>
         {current === 'log' && <LogScreen />}
         {current === 'stats' && <StatsScreen />}
+        {current === 'matchups' && <MatchupsScreen />}
+        {current === 'tools' && <ToolsScreen />}
         {current === 'prefs' && <PrefsScreen />}
       </main>
       {t && (
