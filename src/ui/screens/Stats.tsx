@@ -5,7 +5,7 @@ import { MODE_LABEL, SCORE_LABEL, SCORE_MODES } from '../../domain/types'
 import { applyFilter, DEFAULT_FILTER, type Filter, PERIOD_LABEL, type Period } from '../../stats/filter'
 import { type MatchupRow, matchupTable } from '../../stats/matchup'
 import { environment } from '../../stats/meta'
-import { coinDeltaTable, scoreSeries, scoreStats } from '../../stats/rating'
+import { coinDeltaTable, type ScorePoint, scoreSeries, scoreStats } from '../../stats/rating'
 import { summarize } from '../../stats/summary'
 import { trend } from '../../stats/trend'
 import { turnStats } from '../../stats/turn'
@@ -155,17 +155,16 @@ function EnvironmentView(props: { matches: Parameters<typeof environment>[0]; no
   )
 }
 
-function ScoreView(props: { matches: Parameters<typeof scoreSeries>[0]; mode: 'rating' | 'dc2' }) {
-  const label = SCORE_LABEL[props.mode] ?? ''
-  const points = scoreSeries(props.matches, props.mode)
+function ScoreView({ points, mode }: { points: readonly ScorePoint[]; mode: 'rating' | 'dc2' }) {
+  const label = SCORE_LABEL[mode] ?? ''
   if (points.length === 0) return null
   const stats = scoreStats(points)
   const cells = coinDeltaTable(points)
-  const digits = props.mode === 'rating' ? 2 : 0
+  const digits = mode === 'rating' ? 2 : 0
   return (
     <section class="card">
       <h2 class="card-title">
-        {MODE_LABEL[props.mode]}の{label}
+        {MODE_LABEL[mode]}の{label}
       </h2>
       <div class="tiles">
         <Tile
@@ -194,10 +193,10 @@ function ScoreView(props: { matches: Parameters<typeof scoreSeries>[0]; mode: 'r
         title={label}
         series={2}
         points={points.map((p, i) => ({ y: p.score, label: `${i + 1} 戦目　${formatTime(p.ts)}` }))}
-        format={(v) => v.toFixed(props.mode === 'rating' ? 0 : 0)}
-        reference={props.mode === 'rating' ? 1500 : undefined}
+        format={(v) => v.toFixed(0)}
+        reference={mode === 'rating' ? 1500 : undefined}
       />
-      {props.mode === 'dc2' && cells.some((c) => c.n > 0) && (
+      {mode === 'dc2' && cells.some((c) => c.n > 0) && (
         <div class="table-wrap">
           <table class="table">
             <caption>コイントスと勝敗ごとの平均 DP 増減</caption>
@@ -244,7 +243,9 @@ export function StatsScreen() {
     if (f.period === 'prevSeason') void repo.loadSeason(shiftSeason(seasonKey(Date.now()), -1))
   }, [f.period, repo.sync.value.state])
 
-  const matches = applyFilter(repo.matches.value, f, now)
+  const history = repo.matches.value
+  const matches = applyFilter(history, f, now)
+  const selectedIds = new Set(matches.map((m) => m.id))
   const s = summarize(matches)
   const comparisonMatches = f.deck === 'all' ? matches : applyFilter(repo.matches.value, { ...f, deck: 'all' }, now)
   const turn = turnStats(s)
@@ -399,7 +400,11 @@ export function StatsScreen() {
           {SCORE_MODES.map(
             (mode) =>
               (f.mode === 'all' || f.mode === mode) && (
-                <ScoreView key={mode} matches={matches} mode={mode as 'rating' | 'dc2'} />
+                <ScoreView
+                  key={mode}
+                  points={scoreSeries(history, mode, selectedIds)}
+                  mode={mode as 'rating' | 'dc2'}
+                />
               ),
           )}
         </>

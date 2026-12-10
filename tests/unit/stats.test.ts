@@ -189,6 +189,46 @@ describe('rating', () => {
     expect(cells.find((c) => c.coin === 'heads' && c.result === 'win')).toMatchObject({ n: 0, avg: null })
   })
 
+  it('DC のデッキ別増減には別デッキの増減が混ざらず、未入力の対戦も飛ばさない', () => {
+    const dc = [
+      makeMatch({ mode: 'dc2', deck: 'b', score: 0 }),
+      makeMatch({ mode: 'dc2', deck: 'a', score: 1000 }),
+      makeMatch({ mode: 'dc2', deck: 'b', score: 2100 }),
+      makeMatch({ mode: 'dc2', deck: 'a', score: 1200, result: 'loss' }),
+      makeMatch({ mode: 'dc2', deck: 'b', score: null }),
+      makeMatch({ mode: 'dc2', deck: 'a', score: 2200 }),
+    ]
+    const selected = new Set(dc.filter((m) => m.deck === 'a').map((m) => m.id))
+    const points = scoreSeries(dc, 'dc2', selected)
+    expect(points.map((p) => [p.score, p.delta])).toEqual([
+      [1000, 1000],
+      [1200, -900],
+      [2200, null],
+    ])
+    expect(scoreStats(points)).toMatchObject({ gainN: 1, gainAvg: 1000, lossN: 1, lossAvg: 900, current: 2200 })
+  })
+
+  it('期間外の直前値は使い、前シーズンや別モードの値は引き継がない', () => {
+    const prev = jstToTs(2026, 11, 30, 21)
+    const dec = jstToTs(2026, 12, 1, 21)
+    const jan = jstToTs(2027, 1, 1, 21)
+    const dc = [
+      makeMatch({ mode: 'dc2', ts: prev, score: 8000 }),
+      makeMatch({ mode: 'dc2', ts: dec, score: 1200 }),
+      makeMatch({ mode: 'rating', ts: dec + 1, score: 1600 }),
+      makeMatch({ mode: 'dc2', ts: dec + 2, score: 2300 }),
+      makeMatch({ mode: 'dc2', ts: jan, score: 800 }),
+    ]
+    const ids = new Set(dc.slice(3).map((m) => m.id))
+    expect(scoreSeries(dc, 'dc2', ids).map((p) => p.delta)).toEqual([1100, null])
+  })
+
+  it('絞り込み後の最初のレート戦をシーズン開始とみなさない', () => {
+    const before = makeMatch({ mode: 'rating', ts: base, score: 1600 })
+    const after = makeMatch({ mode: 'rating', ts: base + 60_000, score: 1608 })
+    expect(scoreSeries([after, before], 'rating', new Set([after.id])).map((p) => p.delta)).toEqual([8])
+  })
+
   it('値がなければ統計は null', () => {
     expect(scoreStats([])).toMatchObject({ n: 0, current: null, breakEven: null, expected: null })
   })

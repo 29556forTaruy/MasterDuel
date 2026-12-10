@@ -20,8 +20,9 @@ export interface ScorePoint {
  * 増減は、同じモード・同じシーズンの直前の対戦にも値が入っている時だけ計算する
  * （間に値のない対戦があると、その分の増減が混ざるため）。
  * レート戦はシーズン最初の対戦に限り開始値 1500 からの増減とする。
+ * 表示対象は増減の計算後に絞る。対象外の対戦も直前の値を決めるために使う。
  */
-export function scoreSeries(matches: readonly Match[], mode: Mode): ScorePoint[] {
+export function scoreSeries(matches: readonly Match[], mode: Mode, selectedIds?: ReadonlySet<string>): ScorePoint[] {
   const points: ScorePoint[] = []
   let prevScore: number | null = null
   let prevSeason: string | null = null
@@ -31,7 +32,7 @@ export function scoreSeries(matches: readonly Match[], mode: Mode): ScorePoint[]
       prevSeason = m.season
     }
     const score = typeof m.score === 'number' && Number.isFinite(m.score) ? m.score : null
-    if (score !== null) {
+    if (score !== null && (selectedIds === undefined || selectedIds.has(m.id))) {
       points.push({
         id: m.id,
         ts: m.ts,
