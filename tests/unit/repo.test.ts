@@ -2,6 +2,8 @@ import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_RANK_RULES, initialState } from '../../src/domain/rank'
 import { jstToTs } from '../../src/domain/season'
+import { scoreSeries } from '../../src/stats/rating'
+import { tallyOf } from '../../src/stats/winrate'
 import { ClaudeDocStore } from '../../src/store/claudeDb'
 import { memoryStore } from '../../src/store/docstore'
 import { openIdbStore } from '../../src/store/idb'
@@ -345,5 +347,260 @@ describe('デッキリストの保存', () => {
     await expect(b.importData({ ...file, decks: [{ ...deck, list: [{ name: '札', n: -1 }] }] })).rejects.toThrow(
       'デッキリスト',
     )
+  })
+})
+
+describe('対戦の削除情報を含む JSON の移行', () => {
+  const file = { app: 'md-senseki-note', schema: 1 }
+  const noChange = { matches: 0, deletedMatches: 0 }
+  const local = (store = memoryStore(), now = clock()) => {
+    const repo = new Repo(memorySmallStore(), now)
+    repo.attach(store)
+    return repo
+  }
+  const json = async (repo: Repo) => JSON.parse(JSON.stringify(await repo.exportData()))
+
+  it('削除前の旧形式を再読込しても、削除元と空の移行先のどちらでも復活しない', async () => {
+    let now = 100
+    const a = local(memoryStore(), () => now)
+    const b = claudeRepo(new FakeDb())
+    await settle()
+    const m = a.addMatch(game('win', { mode: 'dc2', score: 12500, note: '含めない', lesson: 'これも含めない' }))
+    await settle()
+    const old = await json(a)
+    delete old.deletedMatches
+    expect(old.matches[0].u).toBe(100)
+    now = 200
+    a.deleteMatch(m.id)
+    await settle()
+    const after = await json(a)
+    expect(after.matches).toEqual([])
+    expect(after.deletedMatches).toEqual([{ id: m.id, day: m.day, season: m.season, u: 200, x: true }])
+    expect(await b.importData(after)).toMatchObject({ matches: 0, deletedMatches: 1 })
+    await settle(60)
+    for (const repo of [a, b]) {
+      expect(await repo.importData(old)).toMatchObject(noChange)
+      expect(await repo.importData(after)).toMatchObject(noChange)
+      await settle()
+      expect(repo.sync.value.pending).toBe(0)
+      expect(repo.matches.value).toEqual([])
+      expect((await json(repo)).deletedMatches).toEqual(after.deletedMatches)
+    }
+  })
+
+  it('独立版から Claude 版へ移し、時計の遅い側で編集・削除・取り消しをして戻す', async () => {
+    const a = local(memoryStore(), clock(T0 + 60_000))
+    const db = new FakeDb()
+    const b = claudeRepo(db, memorySmallStore(), () => T0)
+    await settle()
+    const m = a.addMatch(game('win', { mode: 'dc2', score: 12500 }))
+    const before = await json(a)
+    await b.importData(before)
+    await settle()
+    b.updateMatch(m.id, { score: 13000 })
+    const removed = b.deleteMatch(m.id)
+    if (!removed) throw new Error('削除対象がありません')
+    expect(removed.u).toBeGreaterThan(m.u)
+    const after = await json(b)
+    expect(after.deletedMatches[0].u).toBeGreaterThan(removed.u)
+    expect(await a.importData(after)).toMatchObject({ matches: 0, deletedMatches: 1 })
+    expect(a.matches.value).toEqual([])
+    await settle(80)
+    b.dispose()
+    const reopened = claudeRepo(db, memorySmallStore(), () => T0)
+    await settle()
+    reopened.restoreMatch(removed)
+    const undone = await json(reopened)
+    expect(undone.deletedMatches).toEqual([])
+    expect(undone.matches[0].u).toBeGreaterThan(after.deletedMatches[0].u)
+    expect(await a.importData(undone)).toMatchObject({ matches: 1, deletedMatches: 0 })
+    for (const older of [after, before, undone]) expect(await a.importData(older)).toMatchObject(noChange)
+    await settle()
+    expect(a.matches.value).toMatchObject([{ id: m.id, score: 13000 }])
+    expect(a.sync.value.pending).toBe(0)
+  })
+
+  it('旧形式にない戦績は消さず、削除情報のない空の移行先では旧形式の対戦を読み込める', async () => {
+    const a = local()
+    const b = local()
+    await settle()
+    const m = a.addMatch(game('win'))
+    const old = { ...file, matches: [m] }
+    await a.importData({ ...file, matches: [], exportedAt: T0 + 999_999 })
+    expect(a.findMatch(m.id)).toBeDefined()
+    expect(await b.importData(old)).toMatchObject({ matches: 1, deletedMatches: 0 })
+    expect(await b.importData(old)).toMatchObject(noChange)
+    expect(b.matches.value).toHaveLength(1)
+  })
+
+  it('ファイル内の重複を ID ごとにまとめ、同時刻は読み込み順を問わず削除を優先する', async () => {
+    const a = local()
+    const b = local()
+    await settle()
+    const m = a.addMatch(game('win'))
+    const deletion = { id: m.id, day: m.day, season: m.season, u: m.u, x: true }
+    const mixed = {
+      ...file,
+      matches: [m, { ...m, u: m.u - 1 }],
+      deletedMatches: [deletion, { ...deletion, u: m.u - 2 }],
+    }
+    for (const repo of [a, b]) {
+      expect(await repo.importData(mixed)).toMatchObject({ matches: 0, deletedMatches: 1 })
+      expect(await repo.importData({ ...file, matches: [m] })).toMatchObject(noChange)
+      await settle(60)
+      expect(repo.matches.value).toEqual([])
+      expect((await json(repo)).deletedMatches).toEqual([deletion])
+      const newer = { ...m, u: m.u + 1, x: false }
+      expect(await repo.importData({ ...mixed, matches: [newer, m] })).toMatchObject({ matches: 1, deletedMatches: 0 })
+      expect(repo.findMatch(m.id)?.u).toBe(newer.u)
+    }
+    expect(satisfied({ u: m.u, x: false }, deletion)).toBe(false)
+    expect(satisfied(deletion, { u: m.u, x: false })).toBe(true)
+  })
+
+  it('削除印だけの過去シーズンも登録し、開き直した後の再移行で失わない', async () => {
+    const store = memoryStore()
+    const a = local()
+    const b = local(store)
+    await settle()
+    const m = a.addMatch(game('loss', { ts: jstToTs(2026, 12, 1, 7) }))
+    expect(m.season).toBe('2026-11')
+    const before = await json(a)
+    a.deleteMatch(m.id)
+    const after = await json(a)
+    await b.importData(after)
+    await settle(80)
+    b.dispose()
+    const reopened = local(store)
+    // 起動直後、シーズン一覧の初回通知より前に書き出す。
+    const roundTrip = await json(reopened)
+    expect(reopened.profile.value.seasons?.[m.season]).toBe(true)
+    expect(roundTrip.deletedMatches).toEqual(after.deletedMatches)
+    const c = claudeRepo(new FakeDb())
+    await settle()
+    await c.importData(before)
+    await c.importData(roundTrip)
+    await settle(80)
+    expect(await c.importData(before)).toMatchObject(noChange)
+    expect(c.matches.value).toEqual([])
+  })
+
+  it('別の画面で過去シーズンを削除した後、以前読んだ一覧から書き出さない', async () => {
+    const db = new FakeDb()
+    const a = claudeRepo(db)
+    await settle()
+    const m = a.addMatch(game('win', { ts: jstToTs(2026, 11, 29) }))
+    await settle(60)
+    const b = claudeRepo(db)
+    await settle()
+    const old = await json(b)
+    expect(old.matches).toHaveLength(1)
+    a.deleteMatch(m.id)
+    await settle()
+    expect((await json(b)).deletedMatches).toMatchObject([{ id: m.id }])
+    expect(await b.importData(old)).toMatchObject(noChange)
+  })
+
+  it('未送信の削除も照合し、通信回復後に開き直しても再送や重複がない', async () => {
+    const db = new FakeDb()
+    const small = memorySmallStore()
+    const a = claudeRepo(db, small)
+    await settle()
+    const m = a.addMatch(game('loss'))
+    await settle()
+    const old = await json(a)
+    db.offline = true
+    a.deleteMatch(m.id)
+    await settle()
+    expect(a.sync.value.pending).toBeGreaterThan(0)
+    const pending = await json(a)
+    expect(pending.deletedMatches).toMatchObject([{ id: m.id }])
+    expect(await a.importData(old)).toMatchObject(noChange)
+    a.dispose()
+    db.offline = false
+    const b = claudeRepo(db, small)
+    await settle(80)
+    expect(b.sync.value.pending).toBe(0)
+    const writes = db.log.length
+    for (const backup of [pending, old, pending]) expect(await b.importData(backup)).toMatchObject(noChange)
+    await settle()
+    expect(db.log).toHaveLength(writes)
+    expect(b.matches.value).toEqual([])
+  })
+
+  it('時計が遅い移行先でも同じファイルで設定や削除情報を再送しない', async () => {
+    const a = local(memoryStore(), clock(T0 + 60_000))
+    const db = new FakeDb()
+    const b = claudeRepo(db, memorySmallStore(), () => T0)
+    await settle()
+    const m = a.addMatch(game('loss'))
+    a.deleteMatch(m.id)
+    const after = await json(a)
+    await b.importData(after)
+    await settle(80)
+    const writes = db.log.length
+    expect(await b.importData(after)).toMatchObject(noChange)
+    await settle()
+    expect(db.log).toHaveLength(writes)
+    b.patchProfile({ mode: 'dc2' })
+    await b.importData(after)
+    expect(b.profile.value.mode).toBe('dc2')
+  })
+
+  it('古い取り消し操作で別端末の新しい DP を上書きしない', async () => {
+    const a = local()
+    await settle()
+    const m = a.addMatch(game('win', { mode: 'dc2', score: 12500 }))
+    a.deleteMatch(m.id)
+    const newer = { ...m, score: 14000, u: T0 + 60_000 }
+    await a.importData({ ...file, matches: [newer] })
+    a.restoreMatch(m)
+    expect(a.findMatch(m.id)?.score).toBe(14000)
+  })
+
+  it('削除した誤入力を勝敗と DP の基準に含めない', async () => {
+    const a = local()
+    const b = local()
+    await settle()
+    a.addMatch(game('win', { mode: 'dc2', score: 10000 }))
+    const bad = a.addMatch(game('loss', { mode: 'dc2', score: 9000 }))
+    a.addMatch(game('win', { mode: 'dc2', score: 11500 }))
+    const before = await json(a)
+    await b.importData(before)
+    a.deleteMatch(bad.id)
+    await b.importData(await json(a))
+    await b.importData(before)
+    await settle(80)
+    expect(tallyOf(b.matches.value)).toEqual({ w: 2, l: 0, d: 0 })
+    expect(scoreSeries(b.matches.value, 'dc2').map((p) => p.delta)).toEqual([null, 1500])
+  })
+
+  it('壊れた削除情報を含むファイルは、他の対戦や設定を書き込む前に拒否する', async () => {
+    const a = local()
+    await settle()
+    const m = a.addMatch(game('win'))
+    await settle()
+    const mark = { id: m.id, season: m.season, day: m.day, u: m.u + 10, x: true }
+    for (const invalid of [
+      null,
+      'true',
+      [{ ...mark, x: 'true' }],
+      [{ ...mark, u: 0.5 }],
+      [{ ...mark, day: '../' }],
+      [{ ...mark, u: Number.MAX_SAFE_INTEGER - 1 }],
+      [{ ...mark, day: '2026-11-31' }],
+      [{ ...mark, season: '2026-10' }],
+    ]) {
+      const raw = {
+        ...file,
+        matches: [{ ...m, id: '別の対戦' }],
+        profile: { u: m.u + 100, mode: 'dc2' },
+        deletedMatches: invalid,
+      }
+      await expect(a.importData(raw)).rejects.toThrow('削除情報')
+    }
+    expect(a.matches.value.map((entry) => entry.id)).toEqual([m.id])
+    expect(a.profile.value.mode).toBe('ranked')
+    expect(a.sync.value.pending).toBe(0)
   })
 })

@@ -1,12 +1,23 @@
 import { useSignal } from '@preact/signals'
-import { useEffect } from 'preact/hooks'
+import { useCallback, useEffect } from 'preact/hooks'
 import { cardDataMissing, useCardCatalog } from '../../cards/db'
 import { parseDeckTypes } from '../../data/deckTypes'
 import { newId } from '../../domain/ids'
 import { DEFAULT_RANK_RULES, initialState, normalize as normalizeRank, RANK_ORDER, ruleOf } from '../../domain/rank'
+import { parseScoreJson } from '../../domain/score'
 import { formatTime } from '../../domain/season'
-import { type DeckType, MODE_LABEL, type MyDeck, type RankName, type RankRules, type Turn } from '../../domain/types'
+import {
+  type DeckType,
+  MODE_LABEL,
+  type MyDeck,
+  type RankName,
+  type RankRules,
+  SCORE_LABEL,
+  type Turn,
+} from '../../domain/types'
 import { readJson } from '../../store/local'
+import { isPlainObject } from '../../store/patch'
+import { ImportDpWarning, ImportScoreError } from '../../store/repo'
 import {
   allDeckTypes,
   deckTypes,
@@ -507,9 +518,15 @@ function Backup() {
   const pasteOpen = useSignal(false)
   const pasted = useSignal('')
   const pendingImport = useSignal<unknown>(null)
+  const correction = useSignal<{ raw: Record<string, unknown>; issue: ImportScoreError; value: string } | null>(null)
+  const review = useSignal<{ raw: unknown; warning: string } | null>(null)
 
+  const closeCorrection = useCallback(() => {
+    correction.value = null
+  }, [correction])
   const previous = useSignal(readJson<ExportCheckpoint>(small, EXPORT_KEY))
   const state = repo.sync.value.state
+  const disabled = busy.value || state === 'connecting' || state === 'loading'
   const seasons = Object.keys(repo.profile.value.seasons ?? {})
     .sort()
     .join(',')
@@ -545,7 +562,9 @@ function Backup() {
       const ok = await saveFile(`md-senseki-${today()}.json`, JSON.stringify(file))
       if (ok) rememberExport(file)
       notify({
-        text: ok ? `${file.matches.length} 戦を書き出しました` : '保存できませんでした。もう一度お試しください',
+        text: ok
+          ? `書き出しました（対戦 ${file.matches.length} 件、削除情報 ${file.deletedMatches?.length ?? 0} 件）`
+          : '保存できませんでした。もう一度お試しください',
       })
     } catch (e) {
       reportExportError(e)
@@ -597,19 +616,35 @@ function Backup() {
       busy.value = false
     }
   }
-  const runImport = async (raw: unknown) => {
+  const runImport = async (raw: unknown, accepted?: string) => {
+    busy.value = true
     try {
-      const count = await repo.importData(raw)
+      const count = await repo.importData(raw, accepted)
       notify({
-        text: `読み込みました（対戦 ${count.matches} 件、デッキ ${count.decks} 件、対面メモ ${count.notes} 件）`,
+        text: `読み込みました（対戦 ${count.matches} 件、削除情報 ${count.deletedMatches} 件、デッキ ${count.decks} 件、対面メモ ${count.notes} 件）`,
       })
     } catch (e) {
-      notify({ text: e instanceof Error ? e.message : '読み込めませんでした' })
+      if (e instanceof ImportScoreError && isPlainObject(raw)) {
+        const value = typeof e.raw === 'string' || typeof e.raw === 'number' ? String(e.raw) : JSON.stringify(e.raw)
+        correction.value = { raw, issue: e, value }
+      } else if (e instanceof ImportDpWarning) {
+        review.value = { raw, warning: e.message }
+      } else notify({ text: e instanceof Error ? e.message : '読み込めませんでした' })
+    } finally {
+      busy.value = false
     }
+  }
+  const fix = correction.value
+  const retry = () => {
+    if (!fix || !Array.isArray(fix.raw.matches)) return
+    const matches = [...fix.raw.matches]
+    matches[fix.issue.index] = { ...matches[fix.issue.index], score: fix.value.trim() || null }
+    correction.value = null
+    void runImport({ ...fix.raw, matches })
   }
   const prepare = (text: string) => {
     try {
-      pendingImport.value = JSON.parse(text)
+      pendingImport.value = parseScoreJson(text)
     } catch {
       notify({ text: 'ファイルの形式が正しくありません' })
     }
@@ -626,10 +661,10 @@ function Backup() {
           : '記録はこの端末のブラウザに保存されます。ブラウザのデータを消すと記録も消えるため、ときどき書き出しておいてください。'}
       </p>
       <div class="row row-wrap">
-        <button type="button" class="btn" disabled={busy.value} onClick={exportJson}>
+        <button type="button" class="btn" disabled={disabled} onClick={exportJson}>
           すべて書き出す（JSON）
         </button>
-        <button type="button" class="btn" disabled={busy.value} onClick={exportCsv}>
+        <button type="button" class="btn" disabled={disabled} onClick={exportCsv}>
           対戦を表計算用に書き出す（CSV）
         </button>
       </div>
@@ -639,6 +674,7 @@ function Backup() {
           <input
             type="file"
             accept=".json,application/json"
+            disabled={disabled}
             class="visually-hidden"
             onChange={async (e) => {
               const file = e.currentTarget.files?.[0]
@@ -650,6 +686,7 @@ function Backup() {
         <button
           type="button"
           class="btn"
+          disabled={disabled}
           onClick={() => {
             pasteOpen.value = true
           }}
@@ -657,7 +694,10 @@ function Backup() {
           貼り付けて読み込む
         </button>
       </div>
-      <p class="hint">読み込みは追加方式です。同じ対戦は重複せず、新しい方の内容が残ります。</p>
+      <p class="hint">
+        JSON には削除情報も含まれます。別の端末に移すときは、両方のアプリを更新してください。
+        ファイルに記載のない対戦はそのまま残ります。
+      </p>
       {pasteOpen.value && (
         <Dialog
           title="貼り付けて読み込む"
@@ -691,10 +731,59 @@ function Backup() {
           </div>
         </Dialog>
       )}
+      {fix && (
+        <Dialog title="読み込むスコアの修正" onClose={closeCorrection}>
+          <p role="alert" class="banner banner-bad">
+            {fix.issue.message}
+          </p>
+          <p>
+            まだ読み込んでいません。正しい値を入力するか、空欄にするとその対戦のスコアを未入力にできます。元のファイルは変わりません。
+          </p>
+          <label class="field">
+            <span class="field-label">対戦後の{SCORE_LABEL[fix.issue.mode] ?? 'スコア'}</span>
+            <input
+              class="input"
+              value={fix.value}
+              inputMode={fix.issue.mode === 'dc2' ? 'numeric' : 'decimal'}
+              onInput={(e) => {
+                correction.value = { ...fix, value: e.currentTarget.value }
+              }}
+            />
+          </label>
+          <div class="row row-wrap">
+            <button
+              type="button"
+              class="btn"
+              onClick={() => {
+                correction.value = null
+              }}
+            >
+              やめる
+            </button>
+            <button type="button" class="btn btn-primary" onClick={retry}>
+              修正して読み込む
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {review.value && (
+        <Confirm
+          title="DPを確認してください"
+          body={review.value.warning}
+          okLabel="このまま読み込む"
+          onOk={() => {
+            const pending = review.value
+            if (pending) void runImport(pending.raw, pending.warning)
+          }}
+          onClose={() => {
+            review.value = null
+          }}
+        />
+      )}
       {pendingImport.value !== null && (
         <Confirm
           title="読み込みの確認"
-          body="書き出しファイルの内容を、今の記録に追加します。よろしいですか。"
+          body="同じ対戦は削除や取り消しも含めて、新しい方を残します。更新時刻が同じときは削除を優先します。読み込みますか。"
           okLabel="読み込む"
           onOk={() => void runImport(pendingImport.value)}
           onClose={() => {
