@@ -125,6 +125,8 @@ export interface Draft {
   turn: Turn | null
   opp: string | null | undefined
   score: string
+  /** 旧下書きにはない。レートと DP をモード間で流用しないための記録。 */
+  scoreMode?: Mode
   tags: string[]
   note: string
   lesson: string

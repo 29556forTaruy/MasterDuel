@@ -1,13 +1,18 @@
 import type { ComponentChildren } from 'preact'
-import { useEffect, useRef } from 'preact/hooks'
+import { useLayoutEffect, useRef } from 'preact/hooks'
 
 /** 画面内に出すダイアログ。ブラウザの confirm や alert は使えないため自前で用意する */
 export function Dialog(props: { title: string; onClose: () => void; children: ComponentChildren }) {
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     ref.current?.focus()
+  }, [])
+  // 編集と確認の切り替え直後にも、表示中のダイアログだけが Escape に応答する。
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') props.onClose()
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.repeat || e.defaultPrevented) return
+      e.preventDefault()
+      props.onClose()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)

@@ -2,6 +2,7 @@ import { signal } from '@preact/signals'
 import { validDeckList } from '../cards/deckList'
 import { newId } from '../domain/ids'
 import { applyResult, DEFAULT_RANK_RULES } from '../domain/rank'
+import { dpWarnings, parseScore } from '../domain/score'
 import { dayKey, seasonKey } from '../domain/season'
 import type { DeckTypeOverride, Match, MatchupNote, Mode, MyDeck, Profile, RankRules, RankState } from '../domain/types'
 import { errorCode, isPermanent } from './claudeDb'
@@ -12,6 +13,7 @@ import { clone, isPlainObject, type Json, mergeInto, stripUndefined } from './pa
 const OUTBOX_KEY = 'mdn:outbox'
 const LOADING_LIMIT_MS = 10_000
 const WATCHED_DOCS = ['profile', 'decks', 'decktypes', 'notes'] as const
+const WAIT_FOR_SYNC = '戦績の同期が終わってから、もう一度お試しください'
 
 interface Op {
   path: string
@@ -65,6 +67,10 @@ export interface NewMatch {
   ts?: number
 }
 
+/** 移行先に対戦本体がなくても、過去のバックアップと照合できる削除印。 */
+type DeletedMatch = Pick<Match, 'id' | 'season' | 'day' | 'u'> & { x: true }
+type MatchVersion = Match | DeletedMatch
+
 export interface ExportFile {
   app: 'md-senseki-note'
   schema: 1
@@ -74,17 +80,21 @@ export interface ExportFile {
   deckTypes: Record<string, DeckTypeOverride>
   notes: Record<string, MatchupNote>
   matches: Match[]
+  /** 旧形式では省略。対戦一覧・集計・CSV には含めない。 */
+  deletedMatches?: DeletedMatch[]
 }
 
 /**
  * サーバーの内容が変更をすでに含んでいるか。
- * 更新時刻 u を持つレコードは、サーバー側の u が同じか新しければ「含んでいる」とみなす
- * （他の端末がより新しい内容を書いた場合に、古い変更を送り直さないため）。
+ * 更新時刻 u を持つレコードは、サーバー側の u が同じか新しければ「含んでいる」とみなす。
+ * ただし、同時刻の対戦に削除印がなければ削除は未反映とする。
  */
 export function satisfied(server: unknown, patch: unknown): boolean {
   if (!isPlainObject(patch)) return JSON.stringify(server ?? null) === JSON.stringify(patch ?? null)
   if (!isPlainObject(server)) return false
-  if (typeof patch.u === 'number' && typeof server.u === 'number' && server.u >= patch.u) return true
+  if (typeof patch.u === 'number' && typeof server.u === 'number' && server.u >= patch.u) {
+    return server.u > patch.u || patch.x !== true || server.x === true
+  }
   for (const [key, value] of Object.entries(patch)) {
     if (!satisfied(server[key], value)) return false
   }
@@ -104,6 +114,25 @@ function noteChangesPresent(server: Json | undefined, patch: Json): boolean {
     )
   })
 }
+
+function checkedScore(mode: Mode, raw: unknown): number | null {
+  const parsed = parseScore(mode, raw)
+  if (!parsed.ok) throw new Error(parsed.error)
+  return parsed.value
+}
+
+export class ImportScoreError extends Error {
+  constructor(
+    readonly index: number,
+    readonly mode: Mode,
+    readonly raw: unknown,
+    message: string,
+  ) {
+    super(`対戦 ${index + 1} 件目のスコアを確認してください。${message}`)
+  }
+}
+
+export class ImportDpWarning extends Error {}
 
 function matchRecord(m: Match): Json {
   return stripUndefined({
@@ -151,16 +180,77 @@ function noteRecord(note: Omit<MatchupNote, 'u'>, u: number) {
   }
 }
 
+/** 更新時刻は Date で表せる非負の整数ミリ秒に限る。 */
+function validStamp(u: unknown): u is number {
+  return typeof u === 'number' && Number.isSafeInteger(u) && u >= 0 && u <= 8_640_000_000_000_000
+}
+
+function hasMatchKey(value: Json): boolean {
+  return (
+    typeof value.id === 'string' &&
+    value.id.trim() !== '' &&
+    value.id !== '__proto__' &&
+    typeof value.u === 'number' &&
+    Number.isSafeInteger(value.u) &&
+    value.u >= 0 &&
+    typeof value.season === 'string' &&
+    /^\d{4}-(0[1-9]|1[0-2])$/.test(value.season) &&
+    typeof value.day === 'string' &&
+    /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value.day)
+  )
+}
+
 function isMatch(value: unknown): value is Match {
   return (
     isPlainObject(value) &&
-    typeof value.id === 'string' &&
+    hasMatchKey(value) &&
     typeof value.ts === 'number' &&
-    typeof value.u === 'number' &&
-    typeof value.season === 'string' &&
-    typeof value.day === 'string' &&
+    Number.isFinite(value.ts) &&
+    (value.x === undefined || typeof value.x === 'boolean') &&
     (value.result === 'win' || value.result === 'loss' || value.result === 'draw')
   )
+}
+
+function isDeletedMatch(value: unknown): value is DeletedMatch {
+  return isPlainObject(value) && value.x === true && hasMatchKey(value)
+}
+
+function validDeletion(value: unknown): value is DeletedMatch {
+  if (!isDeletedMatch(value) || !validStamp(value.u)) return false
+  const midnight = Date.parse(`${value.day}T00:00:00+09:00`)
+  // 月初の午前 8 時までは、保存日とシーズンの月が異なる。
+  return dayKey(midnight) === value.day && (value.day.startsWith(value.season) || seasonKey(midnight) === value.season)
+}
+
+/** 削除済みの戦績からメモ、相手、DP などを書き出さない。 */
+function deletionOf({ id, season, day, u }: MatchVersion): DeletedMatch {
+  return { id, season, day, u, x: true }
+}
+
+/** 同じ時刻なら削除を優先する。取り消しは削除より新しい更新として記録する。 */
+function shouldReplace(current: MatchVersion | undefined, next: MatchVersion): boolean {
+  return !current || next.u > current.u || (next.u === current.u && next.x === true && !current.x)
+}
+
+function backupMatches(raw: Json): Map<string, MatchVersion> {
+  const incoming = new Map<string, MatchVersion>()
+  const take = (m: MatchVersion) => {
+    if (shouldReplace(incoming.get(m.id), m)) incoming.set(m.id, m.x ? deletionOf(m) : m)
+  }
+  for (const m of Array.isArray(raw.matches) ? raw.matches : []) {
+    if (isMatch(m) && validStamp(m.u)) {
+      if (m.x && !validDeletion(m)) throw new Error('バックアップの削除情報が正しくありません')
+      take(m)
+    }
+  }
+  // 旧形式で欠けている対戦を削除済みと推測しない。不正な削除印は書き込み前に拒否する。
+  if (raw.deletedMatches !== undefined) {
+    if (!Array.isArray(raw.deletedMatches) || !raw.deletedMatches.every(validDeletion)) {
+      throw new Error('バックアップの削除情報が正しくありません')
+    }
+    for (const m of raw.deletedMatches) take(m)
+  }
+  return incoming
 }
 
 /** 現在のランク状態。手動設定より新しいランク戦の記録があれば、そこから 1 戦進めた状態 */
@@ -203,9 +293,12 @@ export class Repo {
   private storeMessage: string | null = null
   private readonly docs = new Map<string, Json | undefined>()
   private readonly cols = new Map<string, Map<string, Json>>()
+  private readonly latestMatches = new Map<string, MatchVersion>()
   private readonly confirmed = new Set<string>()
   private readonly watching = new Map<string, Unsubscribe>()
   private readonly outbox = new Map<string, Op>()
+  /** 削除の取り消しに限って、以前の入力規則で保存された値をそのまま戻す。 */
+  private readonly deleted = new WeakSet<Match>()
   private persisted = true
   private lastStamp = 0
   private slow = false
@@ -287,6 +380,8 @@ export class Repo {
     const stop = this.store.watchCollection(
       col,
       (snap) => {
+        // 過去シーズンの確定済みの読み取りを、購読開始時の空の写しで消さない。
+        if (snap.fromCache && this.cols.has(col)) return
         const map = new Map<string, Json>()
         for (const doc of snap.docs) map.set(doc.id, doc.data)
         this.cols.set(col, map)
@@ -301,11 +396,15 @@ export class Repo {
     this.watching.set(col, stop)
   }
 
-  /** 過去シーズンを 1 回だけ読む */
-  async loadSeason(season: string): Promise<void> {
+  /** バックアップの照合時は、監視していない過去シーズンも最新の内容を読む。 */
+  async loadSeason(season: string, refresh = false): Promise<void> {
     const col = `log/${season}`
-    if (!this.store || this.cols.has(col) || this.watching.has(col)) return
+    if (!this.store) return
+    if (this.watching.has(col) && (!refresh || this.confirmed.has(col))) return
+    if (!refresh && this.cols.has(col)) return
     const snap = await this.store.getCollection(col)
+    if (this.watching.has(col) && this.confirmed.has(col)) return
+    if (refresh && snap.fromCache) throw new Error(WAIT_FOR_SYNC)
     const map = new Map<string, Json>()
     for (const doc of snap.docs) map.set(doc.id, doc.data)
     this.cols.set(col, map)
@@ -313,15 +412,20 @@ export class Repo {
   }
 
   /** 記録があるすべてのシーズンを読む */
-  async loadAllSeasons(): Promise<void> {
-    const seasons = Object.keys(this.profile.value.seasons ?? {})
-    for (const season of seasons) await this.loadSeason(season)
+  async loadAllSeasons(refresh = false): Promise<void> {
+    const seasons = new Set(Object.keys(this.profile.value.seasons ?? {}))
+    if (refresh) {
+      for (const path of this.watching.keys()) if (path.startsWith('log/')) seasons.add(path.slice(4))
+    }
+    for (const season of seasons) await this.loadSeason(season, refresh)
   }
 
   // ───────── 送信待ち ─────────
 
   private stamp(after = 0): number {
-    this.lastStamp = Math.max(this.now(), this.lastStamp + 1, after + 1)
+    const next = Math.max(this.now(), this.lastStamp + 1, Number.isSafeInteger(after) ? after + 1 : 0)
+    if (!Number.isSafeInteger(next)) throw new Error('更新時刻が正しくありません')
+    this.lastStamp = next
     return this.lastStamp
   }
 
@@ -470,18 +574,20 @@ export class Repo {
     }
     this.notes.value = notes
 
-    const byId = new Map<string, Match>()
+    const byId = this.latestMatches
+    byId.clear()
     const take = (doc: Json | undefined) => {
       if (!isPlainObject(doc?.m)) return
       for (const rec of Object.values(doc.m)) {
-        if (!isMatch(rec)) continue
-        const current = byId.get(rec.id)
-        if (!current || rec.u > current.u) byId.set(rec.id, rec)
+        if (!isMatch(rec) && !isDeletedMatch(rec)) continue
+        if (shouldReplace(byId.get(rec.id), rec)) byId.set(rec.id, rec)
       }
     }
     for (const map of this.cols.values()) for (const doc of map.values()) take(doc)
     for (const op of this.outbox.values()) if (op.path.startsWith('log/')) take(op.patch)
-    const matches = [...byId.values()].filter((m) => !m.x).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1))
+    const matches = [...byId.values()]
+      .filter((m): m is Match => !m.x)
+      .sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1))
     this.matches.value = matches
     this.rank.value = currentRank(profile, matches, profile.rankRules ?? DEFAULT_RANK_RULES)
     this.loadedSeasons.value = [...this.cols.keys()].map((c) => c.slice(4)).sort()
@@ -509,11 +615,12 @@ export class Repo {
 
   // ───────── 変更 ─────────
 
-  private writeMatch(match: Match): void {
+  private writeMatch(match: MatchVersion): void {
     const path = `log/${match.season}/${match.day}~${this.writer}`
-    this.enqueue(path, { day: match.day, season: match.season, m: { [match.id]: matchRecord(match) } })
+    const record = 'ts' in match ? matchRecord(match) : deletionOf(match)
+    this.enqueue(path, { day: match.day, season: match.season, m: { [match.id]: record } })
     if (!this.profile.value.seasons?.[match.season]) {
-      this.enqueue('profile', { schema: 1, seasons: { [match.season]: true }, u: this.stamp() })
+      this.enqueue('profile', { schema: 1, seasons: { [match.season]: true }, u: this.stamp(this.profile.value.u) })
     }
     this.watchSeason(match.season)
   }
@@ -535,7 +642,7 @@ export class Repo {
       tags: input.tags ?? null,
       note: input.note ?? null,
       lesson: input.lesson ?? null,
-      score: input.score ?? null,
+      score: checkedScore(input.mode, input.score),
       rank: input.mode === 'ranked' ? this.rank.value : null,
       u: this.stamp(),
     }
@@ -551,23 +658,32 @@ export class Repo {
   updateMatch(id: string, changes: Partial<Omit<Match, 'id' | 'season' | 'day' | 'u'>>): void {
     const current = this.findMatch(id)
     if (!current) return
-    this.writeMatch({ ...current, ...changes, u: this.stamp() })
+    const next = { ...current, ...changes }
+    // 旧版の値が残っていても、メモの変更や削除・復元は妨げない。
+    if (next.mode !== current.mode || 'score' in changes) next.score = checkedScore(next.mode, next.score)
+    this.writeMatch({ ...next, u: this.stamp(current.u) })
   }
 
   deleteMatch(id: string): Match | undefined {
     const current = this.findMatch(id)
     if (!current) return undefined
-    this.writeMatch({ ...current, x: true, u: this.stamp() })
-    return current
+    this.writeMatch({ ...current, x: true, u: this.stamp(current.u) })
+    const snapshot = Object.freeze({ ...current })
+    this.deleted.add(snapshot)
+    return snapshot
   }
 
   /** 削除の取り消し */
   restoreMatch(match: Match): void {
-    this.writeMatch({ ...match, x: false, u: this.stamp() })
+    const latest = this.latestMatches.get(match.id)
+    if (latest && !latest.x) return
+    const score = this.deleted.has(match) ? match.score : checkedScore(match.mode, match.score)
+    this.writeMatch({ ...match, score, x: false, u: this.stamp(Math.max(match.u, latest?.u ?? 0)) })
+    this.deleted.delete(match)
   }
 
   patchProfile(changes: Partial<Omit<Profile, 'schema' | 'u'>>): void {
-    this.enqueue('profile', stripUndefined({ schema: 1, ...changes, u: this.stamp() }))
+    this.enqueue('profile', stripUndefined({ schema: 1, ...changes, u: this.stamp(this.profile.value.u) }))
   }
 
   /** ランク状態を手で設定する */
@@ -617,8 +733,24 @@ export class Repo {
 
   // ───────── 書き出しと読み込み ─────────
 
+  /** 起動直後はシーズン一覧などが未着の場合がある。空の初期値を使わず、確定済みの内容を読む。 */
+  private async loadBackupDocs(): Promise<void> {
+    const store = this.store
+    if (!store) return
+    const missing = WATCHED_DOCS.filter((path) => !this.confirmed.has(path))
+    if (!missing.length) return
+    const snaps = await Promise.all(missing.map((path) => store.getDoc(path)))
+    for (const snap of snaps) {
+      if (this.confirmed.has(snap.path)) continue
+      if (snap.fromCache) throw new Error(WAIT_FOR_SYNC)
+      this.docs.set(snap.path, snap.data)
+    }
+    this.recompute()
+  }
+
   async exportData(): Promise<ExportFile> {
-    await this.loadAllSeasons()
+    await this.loadBackupDocs()
+    await this.loadAllSeasons(true)
     return {
       app: 'md-senseki-note',
       schema: 1,
@@ -628,33 +760,63 @@ export class Repo {
       deckTypes: this.deckTypes.value,
       notes: this.notes.value,
       matches: this.matches.value,
+      deletedMatches: [...this.latestMatches.values()].filter((m) => m.x).map(deletionOf),
     }
   }
 
   /** 書き出しファイルを取り込む。id で突き合わせ、更新時刻が新しい方を残す。取り込んだ件数を返す */
-  async importData(raw: unknown): Promise<{ matches: number; decks: number; deckTypes: number; notes: number }> {
+  async importData(raw: unknown, confirmedDp?: string) {
     if (!isPlainObject(raw) || raw.app !== 'md-senseki-note' || raw.schema !== 1) {
       throw new Error('このアプリの書き出しファイルではありません')
     }
     if (Array.isArray(raw.decks) && raw.decks.some((d) => d?.list != null && !validDeckList(d.list))) {
       throw new Error('デッキリストを確認してください。枚数は正の整数で、1 デッキ 100 行までです')
     }
-    const incoming = (Array.isArray(raw.matches) ? raw.matches : []).filter(isMatch)
-    const seasons = new Set(incoming.map((m) => m.season))
-    for (const season of seasons) await this.loadSeason(season)
+    const incoming = backupMatches(raw)
+    await this.loadBackupDocs()
+    const seasons = new Set([...incoming.values()].map((m) => m.season))
+    for (const season of seasons) await this.loadSeason(season, true)
+
+    // スコアのエラーや確認待ちで設定・対戦が一部だけ残らないよう、書き込み前に全件検査する。
+    const ready: MatchVersion[] = []
+    const removed = new Set<string>()
+    for (const match of incoming.values()) {
+      if (!shouldReplace(this.latestMatches.get(match.id), match)) continue
+      if (match.x) {
+        removed.add(match.id)
+        ready.push(match)
+        continue
+      }
+      const parsed = parseScore(match.mode, match.score)
+      if (!parsed.ok) {
+        // 同じ ID が複数ある場合も、実際に採用した行を修正する。
+        const index = Array.isArray(raw.matches) ? raw.matches.indexOf(match) : -1
+        throw new ImportScoreError(index, match.mode, match.score, parsed.error)
+      }
+      ready.push({ ...match, score: parsed.value })
+    }
+    const warnings = dpWarnings(
+      this.matches.value.filter((m) => !removed.has(m.id)),
+      ready.filter((m): m is Match => !m.x),
+    ).join(' ')
+    if (warnings && warnings !== confirmedDp) throw new ImportDpWarning(warnings)
 
     // 設定は、まだ何も設定していない場合か、ファイルの方が新しい場合に取り込む
-    if (isPlainObject(raw.profile) && Number(raw.profile.u ?? 0) > this.profile.value.u) {
+    if (isPlainObject(raw.profile) && validStamp(raw.profile.u) && raw.profile.u > this.profile.value.u) {
       const { seasons: _seasons, ...rest } = raw.profile
       this.enqueue('profile', stripUndefined({ ...rest, schema: 1 }))
     }
-    const count = { matches: 0, decks: 0, deckTypes: 0, notes: 0 }
-    const existing = new Map(this.matches.value.map((m) => [m.id, m]))
-    for (const m of incoming) {
-      const current = existing.get(m.id)
-      if (m.x || (current && current.u >= m.u)) continue
-      this.writeMatch(m)
-      count.matches += 1
+    const count = { matches: 0, deletedMatches: 0, decks: 0, deckTypes: 0, notes: 0 }
+    for (const m of ready) {
+      const current = this.latestMatches.get(m.id)
+      if (m.x) {
+        // 本体がある場合は従来どおり完全なレコードを残す。初めて受け取る ID は削除印だけを保存する。
+        this.writeMatch(current && 'ts' in current ? { ...current, x: true, u: m.u } : m)
+        count.deletedMatches += 1
+      } else {
+        this.writeMatch(m)
+        count.matches += 1
+      }
     }
     const decks = new Map(this.decks.value.map((d) => [d.id, d]))
     for (const d of Array.isArray(raw.decks) ? (raw.decks as MyDeck[]) : []) {
