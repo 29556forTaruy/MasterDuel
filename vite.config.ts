@@ -65,7 +65,7 @@ function pagesAssets(): Plugin {
         { tag: 'link', attrs: { rel: 'icon', type: 'image/svg+xml', href: './icons/icon.svg' } },
         { tag: 'link', attrs: { rel: 'apple-touch-icon', href: './icons/apple-touch-icon.png' } },
         { tag: 'meta', attrs: { name: 'apple-mobile-web-app-capable', content: 'yes' } },
-        { tag: 'meta', attrs: { name: 'apple-mobile-web-app-title', content: '戦績ノート' } },
+        { tag: 'meta', attrs: { name: 'apple-mobile-web-app-title', content: 'MDnote' } },
       ]
     },
     writeBundle({ dir }) {

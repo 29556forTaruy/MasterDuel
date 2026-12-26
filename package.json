@@ -1,5 +1,5 @@
 {
-  "name": "md-senseki-note",
+  "name": "mdnote",
   "private": true,
   "version": "0.1.0",
   "description": "遊戯王マスターデュエルのランク戦・レート戦の戦績記録と分析（非公式・手入力）",

@@ -542,7 +542,7 @@ function Backup() {
     busy.value = true
     try {
       const file = await repo.exportData()
-      const ok = await saveFile(`md-senseki-${today()}.json`, JSON.stringify(file))
+      const ok = await saveFile(`mdnote-${today()}.json`, JSON.stringify(file))
       if (ok) rememberExport(file)
       notify({
         text: ok ? `${file.matches.length} 戦を書き出しました` : '保存できませんでした。もう一度お試しください',
@@ -588,7 +588,7 @@ function Backup() {
           m.lesson,
         ]),
       ]
-      const ok = await saveFile(`md-senseki-${today()}.csv`, csv(rows))
+      const ok = await saveFile(`mdnote-${today()}.csv`, csv(rows))
       if (ok) rememberExport(file)
       notify({ text: ok ? 'CSV を書き出しました' : '保存できませんでした。もう一度お試しください' })
     } catch (e) {
@@ -812,7 +812,7 @@ export function PrefsScreen() {
         <p class="hint">カード名・読み・種別の出典は DawnbrandBots の yaml-yugi です。</p>
         {cardDataMissing.value && <p class="hint">カード機能は使えません（カードデータを読み込めませんでした）。</p>}
         <p class="hint">
-          MD戦績ノートは個人が作った非公式のツールで、KONAMI
+          MDnote は個人が作った非公式のツールで、KONAMI
           とは関係ありません。ゲームの画面や通信には一切触れず、手で入力した内容だけを記録します。
         </p>
       </section>

@@ -51,7 +51,7 @@ export function App() {
   return (
     <div class={current === 'log' ? 'app app-log' : 'app'}>
       <header class="top">
-        <h1 class="brand">MD戦績ノート</h1>
+        <h1 class="brand">MDnote</h1>
         <nav class="tabs" aria-label="画面の切り替え">
           {ROUTES.map((r) => (
             <button

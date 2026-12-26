@@ -42,7 +42,7 @@
 
 ### A-2. manifest とアイコン
 
-- `public/manifest.webmanifest`：`name`「MD戦績ノート」、`short_name`「戦績ノート」、`lang: "ja"`、`start_url: "./"`、`scope: "./"`、`display: "standalone"`、`background_color` と `theme_color` は `base.css` のライト配色に合わせる
+- `public/manifest.webmanifest`：`name`「MDnote」、`short_name`「MDnote」、`lang: "ja"`、`start_url: "./"`、`scope: "./"`、`display: "standalone"`、`background_color` と `theme_color` は `base.css` のライト配色に合わせる
 - アイコン：`public/icons/` に SVG の原本と、PNG（192、512、maskable 512、apple-touch-icon 180）を置く
   - 図柄は自作の単純な図形にする（例：勝敗の ○× と折れ線）。**カードの絵、ゲームやメーカーのロゴ、それを連想させる意匠は使わない**
   - アイコンに文字を入れない（フォントの問題を避ける）

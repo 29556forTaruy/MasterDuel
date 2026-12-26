@@ -1,6 +1,6 @@
 {
-  "name": "MD戦績ノート",
-  "short_name": "戦績ノート",
+  "name": "MDnote",
+  "short_name": "MDnote",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
