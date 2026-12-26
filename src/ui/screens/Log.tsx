@@ -1,12 +1,21 @@
 import { useSignal } from '@preact/signals'
 import { useLayoutEffect, useRef } from 'preact/hooks'
 import { applyResult, rankLabel } from '../../domain/rank'
+import { dpWarnings, isDp, parseScore } from '../../domain/score'
 import { formatClock, formatTime, seasonKey, seasonLabel } from '../../domain/season'
 import { currentSession } from '../../domain/session'
-import { type Coin, type Match, MODE_LABEL, type Result, SCORE_LABEL, SCORE_MODES, type Turn } from '../../domain/types'
+import {
+  type Coin,
+  type Match,
+  MODE_LABEL,
+  type Mode,
+  type Result,
+  SCORE_LABEL,
+  SCORE_MODES,
+  type Turn,
+} from '../../domain/types'
 import { applyFilter } from '../../stats/filter'
 import { matchupOf } from '../../stats/matchup'
-import { scoreSeries } from '../../stats/rating'
 import { type Tally, tallyOf, winRate } from '../../stats/winrate'
 import {
   activeDecks,
@@ -225,14 +234,76 @@ function TagPicker(props: { result: 'win' | 'loss' | null; value: string[]; onCh
   )
 }
 
+function ScoreField(props: {
+  mode: Mode
+  value: string
+  error: string
+  edit?: boolean
+  previous?: number
+  onInput: (text: string) => void
+}) {
+  const id = props.edit ? 'edit-score' : 'new-score'
+  const input = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    if (!props.error || !input.current) return
+    // 小さい画面でも直前の対戦の通知でエラーが隠れないようにする。
+    input.current.focus({ preventScroll: true })
+    input.current.closest('.field')?.scrollIntoView({ block: 'center' })
+  }, [props.error])
+  return (
+    <div class="field">
+      <label class="field-label" for={id}>
+        対戦後の{SCORE_LABEL[props.mode]}
+        {props.edit ? '' : '（省略可）'}
+      </label>
+      <input
+        id={id}
+        ref={input}
+        class="input"
+        inputMode={props.mode === 'dc2' ? 'numeric' : 'decimal'}
+        placeholder={props.previous !== undefined ? `前回 ${props.previous}` : ''}
+        aria-invalid={Boolean(props.error)}
+        aria-describedby={props.error ? `${id}-error` : undefined}
+        value={props.value}
+        onInput={(e) => props.onInput(e.currentTarget.value)}
+      />
+      {props.error && (
+        <p id={`${id}-error`} class="banner banner-bad" role="alert">
+          {props.error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function DpReview(props: { text: string; edit?: boolean; onClose: () => void; onAccept: () => void }) {
+  return (
+    <Dialog title="DPを確認してください" onClose={props.onClose}>
+      <p>{props.text}</p>
+      <p>勝敗と対戦後のDPが正しければ、そのまま続けられます。</p>
+      <div class="row row-wrap">
+        <button type="button" class="btn" onClick={props.onClose}>
+          入力に戻る
+        </button>
+        <button type="button" class="btn btn-primary" onClick={props.onAccept}>
+          {props.edit ? 'このまま保存' : 'このまま記録'}
+        </button>
+      </div>
+    </Dialog>
+  )
+}
+
 function EditDialog(props: { match: Match; onClose: () => void }) {
   const m = props.match
+  const error = useSignal('')
+  const review = useSignal('')
+  const originalScore = String(m.score ?? '')
   const form = useSignal({
     coin: m.coin,
     turn: m.turn,
     opp: m.opp as string | null | undefined,
     result: m.result,
-    score: m.score === null || m.score === undefined ? '' : String(m.score),
+    score: originalScore,
     tags: m.tags ?? [],
     note: m.note ?? '',
     lesson: m.lesson ?? '',
@@ -242,14 +313,33 @@ function EditDialog(props: { match: Match; onClose: () => void }) {
   }
   const f = form.value
   const scoreLabel = SCORE_LABEL[m.mode]
-  const save = () => {
-    const score = f.score.trim() === '' ? null : Number(f.score)
+  const save = (accepted?: string) => {
+    const current = repo.findMatch(m.id)
+    if (!current || current.mode !== m.mode) {
+      props.onClose()
+      notify({ text: '対戦が削除されたかモードが変わったため、保存を中止しました。' })
+      return
+    }
+    const changed = scoreLabel && f.score !== originalScore
+    const parsed = changed ? parseScore(m.mode, f.score) : { ok: true as const, value: current.score }
+    if (!parsed.ok) {
+      error.value = parsed.error
+      return
+    }
+    if (m.mode === 'dc2' && (changed || f.result !== current.result)) {
+      const text = dpWarnings(repo.matches.value, [{ ...current, result: f.result, score: parsed.value }]).join(' ')
+      if (text && text !== accepted) {
+        review.value = text
+        return
+      }
+    }
     repo.updateMatch(m.id, {
       coin: f.coin,
       turn: f.turn,
       opp: f.opp ?? null,
       result: f.result,
-      score: score !== null && Number.isFinite(score) ? score : null,
+      // スコアを触っていないときは旧版の値や別端末での訂正を保持する。
+      ...(changed ? { score: parsed.value } : {}),
       tags: f.tags.length ? f.tags : null,
       note: f.note.trim() || null,
       lesson: f.lesson.trim() || null,
@@ -261,6 +351,18 @@ function EditDialog(props: { match: Match; onClose: () => void }) {
     props.onClose()
     if (removed)
       notify({ text: '記録を削除しました', action: { label: '元に戻す', run: () => repo.restoreMatch(removed) } })
+  }
+  if (review.value) {
+    return (
+      <DpReview
+        edit
+        text={review.value}
+        onClose={() => {
+          review.value = ''
+        }}
+        onAccept={() => save(review.value)}
+      />
+    )
   }
   return (
     <Dialog title={`${formatTime(m.ts)} の対戦`} onClose={props.onClose}>
@@ -290,15 +392,19 @@ function EditDialog(props: { match: Match; onClose: () => void }) {
       />
       <OppPicker value={f.opp} onPick={(opp) => set({ opp })} />
       {scoreLabel && (
-        <label class="field">
-          <span class="field-label">対戦後の{scoreLabel}</span>
-          <input
-            class="input"
-            inputMode="decimal"
-            value={f.score}
-            onInput={(e) => set({ score: e.currentTarget.value })}
-          />
-        </label>
+        <ScoreField
+          edit
+          mode={m.mode}
+          value={f.score}
+          error={error.value}
+          onInput={(score) => {
+            error.value = ''
+            set({ score })
+          }}
+        />
+      )}
+      {scoreLabel && f.score === originalScore && !parseScore(m.mode, m.score).ok && (
+        <p class="banner banner-warn">以前の{scoreLabel}が入力規則に合いません。変更しなければ元の値を保持します。</p>
       )}
       <div class="field">
         <span class="field-label">タグ</span>
@@ -320,7 +426,7 @@ function EditDialog(props: { match: Match; onClose: () => void }) {
         <button type="button" class="btn" onClick={props.onClose}>
           やめる
         </button>
-        <button type="button" class="btn btn-primary" onClick={save}>
+        <button type="button" class="btn btn-primary" onClick={() => save()}>
           保存
         </button>
       </div>
@@ -362,6 +468,8 @@ export function LogScreen() {
   const help = useSignal(false)
   const screen = useRef<HTMLDivElement>(null)
   const showDetails = useSignal(false)
+  const error = useSignal('')
+  const review = useSignal<{ text: string; ts: number; result: Result } | null>(null)
   const profile = repo.profile.value
   const d = draft.value
   const mode = profile.mode
@@ -369,12 +477,13 @@ export function LogScreen() {
   const now = Date.now()
   const rank = repo.rank.value
   const scoreLabel = SCORE_MODES.includes(mode) ? SCORE_LABEL[mode] : undefined
-  const lastScore = scoreLabel
-    ? scoreSeries(
-        matches.filter((m) => m.season === seasonKey(now)),
-        mode,
-      ).at(-1)?.score
+  const scoreText = d.scoreMode === undefined || d.scoreMode === mode ? d.score : ''
+  const season = seasonKey(now)
+  const previous = scoreLabel
+    ? matches.findLast((m) => m.mode === mode && m.season === season && m.ts <= now)?.score
     : undefined
+  const lastScore =
+    typeof previous === 'number' && (mode === 'dc2' ? isDp(previous) : Number.isFinite(previous)) ? previous : undefined
 
   const today = tallyOf(applyFilter(matches, { period: 'today', mode: 'all', deck: 'all' }, now))
   const session = tallyOf(currentSession(matches, now))
@@ -384,8 +493,26 @@ export function LogScreen() {
     setDraft({ coin, turn: auto })
   }
 
-  const commit = (result: Result) => {
-    const score = d.score.trim() === '' ? null : Number(d.score)
+  const commit = (result: Result, accepted?: { text: string; ts: number }) => {
+    review.value = null
+    if (accepted && mode !== 'dc2') {
+      notify({ text: 'モードが変わったため、記録を中止しました。' })
+      return
+    }
+    const parsed = parseScore(mode, scoreLabel ? scoreText : null)
+    if (!parsed.ok) {
+      error.value = parsed.error
+      return
+    }
+    const ts = accepted?.ts ?? Date.now()
+    const score = parsed.value
+    if (mode === 'dc2' && score !== null) {
+      const text = dpWarnings(repo.matches.value, [{ ts, season: seasonKey(ts), mode, result, score }]).join(' ')
+      if (text && text !== accepted?.text) {
+        review.value = { text, ts, result }
+        return
+      }
+    }
     const before = mode === 'ranked' ? rank : null
     const match = repo.addMatch({
       mode,
@@ -394,11 +521,13 @@ export function LogScreen() {
       turn: d.turn,
       opp: d.opp ?? null,
       result,
-      score: scoreLabel && score !== null && Number.isFinite(score) ? score : null,
+      ts,
+      score,
       tags: d.tags.length ? d.tags : null,
       note: d.note.trim() || null,
       lesson: d.lesson.trim() || null,
     })
+    error.value = ''
     clearDraft()
     showDetails.value = false
     let text = `${RESULT_LABEL[result]}を記録しました（対 ${oppName(match.opp)}）`
@@ -487,7 +616,11 @@ export function LogScreen() {
             <select
               class="input"
               value={mode}
-              onChange={(e) => repo.patchProfile({ mode: e.currentTarget.value as typeof mode })}
+              onChange={(e) => {
+                if (d.score && d.scoreMode === undefined) setDraft({ scoreMode: mode })
+                error.value = ''
+                repo.patchProfile({ mode: e.currentTarget.value as Mode })
+              }}
             >
               {MODES.map((m) => (
                 <option key={m} value={m}>
@@ -518,7 +651,7 @@ export function LogScreen() {
           </label>
         </div>
         <p class="status-line">
-          <span>{seasonLabel(seasonKey(now))}</span>
+          <span>{seasonLabel(season)}</span>
           {mode === 'ranked' &&
             (rank ? (
               <span>
@@ -558,16 +691,16 @@ export function LogScreen() {
         {typeof d.opp === 'string' && <MatchupPanel opp={d.opp} deck={profile.activeDeck} turn={d.turn} />}
 
         {scoreLabel && (
-          <label class="field">
-            <span class="field-label">対戦後の{scoreLabel}（省略可）</span>
-            <input
-              class="input"
-              inputMode="decimal"
-              placeholder={lastScore !== undefined ? `前回 ${lastScore}` : ''}
-              value={d.score}
-              onInput={(e) => setDraft({ score: e.currentTarget.value })}
-            />
-          </label>
+          <ScoreField
+            mode={mode}
+            value={scoreText}
+            previous={lastScore}
+            error={error.value}
+            onInput={(score) => {
+              error.value = ''
+              setDraft({ score, scoreMode: mode })
+            }}
+          />
         )}
 
         <button
@@ -682,6 +815,18 @@ export function LogScreen() {
             閉じる
           </button>
         </Dialog>
+      )}
+      {review.value && (
+        <DpReview
+          text={review.value.text}
+          onClose={() => {
+            review.value = null
+          }}
+          onAccept={() => {
+            const pending = review.value
+            if (pending) commit(pending.result, pending)
+          }}
+        />
       )}
       {editing.value && (
         <EditDialog

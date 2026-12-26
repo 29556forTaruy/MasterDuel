@@ -1,5 +1,6 @@
 import { searchDeckTypes } from '../domain/deckSearch'
 import { normalize } from '../domain/normalize'
+import { parseScoreJson } from '../domain/score'
 import type { Coin, DeckType, Result, Turn } from '../domain/types'
 
 export interface ImportedMatch {
@@ -12,9 +13,10 @@ export interface ImportedMatch {
 }
 
 /** 返答全体が JSON ならその形を保つ。説明が付いていたら、引用符内の括弧を避けて配列を取り出す。 */
-function responseArray(text: string): unknown {
+function responseArray(text: string, review: boolean): unknown {
+  const parse = (json: string) => (review ? parseScoreJson(json, true) : JSON.parse(json))
   try {
-    return JSON.parse(text)
+    return parse(text)
   } catch {
     /* 前後に説明のある場合 */
   }
@@ -37,7 +39,7 @@ function responseArray(text: string): unknown {
     else if (ch === '[') depth++
     else if (ch === ']' && --depth === 0) {
       try {
-        return JSON.parse(text.slice(start, i + 1))
+        return parse(text.slice(start, i + 1))
       } catch {
         /* 説明中の角括弧を飛ばす */
       }
@@ -46,17 +48,31 @@ function responseArray(text: string): unknown {
   return null
 }
 
-export function parseImported(text: string, deckTypes: readonly DeckType[]): ImportedMatch[] {
-  const data: unknown = responseArray(text)
+type ReviewRow = Omit<ImportedMatch, 'score'> & { score: string }
+
+/** 確認画面では、モードが決まるまでスコアの表記を残し、誤読した値も行ごと訂正できるようにする。 */
+export function parseImported(text: string, deckTypes: readonly DeckType[], review: true): ReviewRow[]
+export function parseImported(text: string, deckTypes: readonly DeckType[]): ImportedMatch[]
+export function parseImported(
+  text: string,
+  deckTypes: readonly DeckType[],
+  review = false,
+): (ImportedMatch | ReviewRow)[] {
+  const data: unknown = responseArray(text, review)
   if (!Array.isArray(data)) return []
-  const rows: ImportedMatch[] = []
+  const rows: (ImportedMatch | ReviewRow)[] = []
   for (const row of data) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue
     const { result, turn, coin, opp, score } = row
     if (result !== 'win' && result !== 'loss' && result !== 'draw') continue
     if (turn !== null && turn !== 'first' && turn !== 'second') continue
     if (coin !== null && coin !== 'heads' && coin !== 'tails') continue
-    if (score !== null && (typeof score !== 'number' || !Number.isFinite(score))) continue
+    if (
+      score !== null &&
+      !(review && typeof score === 'string') &&
+      (typeof score !== 'number' || !Number.isFinite(score))
+    )
+      continue
     if (opp !== null && typeof opp !== 'string') continue
     const name = typeof opp === 'string' ? opp.trim() : ''
     const key = normalize(name)
@@ -66,7 +82,14 @@ export function parseImported(text: string, deckTypes: readonly DeckType[]): Imp
     )
     const choices = exact.length ? exact : candidates
     const known = choices.length === 1 ? choices[0] : undefined
-    rows.push({ result, turn, coin, score, opp: known?.id ?? null, oppNote: known ? null : name || null })
+    rows.push({
+      result,
+      turn,
+      coin,
+      score: review ? String(score ?? '') : score,
+      opp: known?.id ?? null,
+      oppNote: known ? null : name || null,
+    })
     if (rows.length === 50) break
   }
   return rows
