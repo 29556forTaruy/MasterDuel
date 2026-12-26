@@ -1,4 +1,4 @@
-# MD戦績ノート：開発上の決まり
+# MDnote：開発上の決まり
 
 ## 日本語フォント（必ず守る）
 
@@ -22,6 +22,7 @@
 
 - Claude 版データベースでは、文書の新規作成（set）を `src/store/claudeDb.ts` の外で行わない。変更はマージ更新だけで行う
 - 対戦は「更新時刻つきの完全なレコード」として書き、削除は削除印で表す（`src/store/repo.ts`）
+- `md-senseki-note`（端末内データベース名、書き出しファイルの `app`、キャッシュ名）は改名前の値のまま変えない。変えると保存済みの戦績や過去の書き出しが読めなくなる
 - 保存層を変えたら `tests/unit/repo.test.ts`（偽のデータベースに対する契約テスト）を通す
 - アーティファクトの枠内では alert / confirm / prompt、サービスワーカー、`<a download>`、外部への通信が使えない。画面の切り替え名に settings、sidebar、customize、upgrade、downloads は使えない
 

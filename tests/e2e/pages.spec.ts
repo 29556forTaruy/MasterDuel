@@ -9,7 +9,7 @@ test('独立版を下位パスで開き、ホーム画面用の画像を読み�
   const response = await request.get(manifestURL)
   expect(response.status()).toBe(200)
   const manifest = await response.json()
-  expect(manifest).toMatchObject({ lang: 'ja', name: 'MD戦績ノート', display: 'standalone' })
+  expect(manifest).toMatchObject({ lang: 'ja', name: 'MDnote', short_name: 'MDnote', display: 'standalone' })
   expect(new URL(manifest.start_url, manifestURL).href).toBe(site)
   expect(new URL(manifest.scope, manifestURL).href).toBe(site)
 

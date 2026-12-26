@@ -1,6 +1,7 @@
 import { type KvBackend, LocalDocStore } from './docstore'
 import { type Json, mergeInto } from './patch'
 
+// 改名前の値。変えると端末に保存済みの戦績が見えなくなる。
 const DB_NAME = 'md-senseki-note'
 const STORE = 'docs'
 
